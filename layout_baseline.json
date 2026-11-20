@@ -5,12 +5,12 @@
   "collisions": 0,
   "crossing_free_pct": 28.0,
   "crossings": 2.38,
-  "crowded_junctions": 0.6466666666666666,
+  "crowded_junctions": 0.2833333333333333,
   "failures": 0,
   "height": 3.445793605870021,
   "jogs": 7.216666666666667,
   "straight_wire_pct": 40.08405200320835,
   "width": 11.624500000000001,
-  "wire_length": 39.68798291404613,
+  "wire_length": 39.60928846960169,
   "worst_wire_jogs": 1.1066666666666667
 }

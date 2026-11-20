@@ -19,6 +19,12 @@ level with the pin, the bus has no length and the wire is a straight line.
 Channel 0 is the one nearest the consumers. The gap is exactly wide enough
 (see `placement.gap_width`) for the last channel to clear the outputs upstream
 by the same margin that channel 0 clears the pins.
+
+Neighbouring nets share a channel when their buses are far apart vertically
+(see `share_channels`), so their bends line up instead of stepping across the
+gap. Sharing never adds a crossing or puts two wires on one track, so the
+channel *order*, and the cost refinement compares layouts by, are worked out as
+though every net had a channel of its own.
 """
 
 from .state import FLOAT_NOISE, Wire
@@ -154,17 +160,71 @@ def gap_cost(state, layer):
     return cost
 
 
-def assign_channels(state):
-    """{net: channel} -- which vertical channel, counting from the consumers'
-    side of its gap, each net's bus runs in."""
-    clearance = state.spacing.wire_clearance - FLOAT_NOISE
+def _span(net_heights):
+    """(lowest, highest) height of a net's bus: its output and every pin it
+    drives."""
+    out_y, pin_ys = net_heights
+    return min([out_y] + pin_ys), max([out_y] + pin_ys)
+
+
+def share_channels(nets, order, clearance, gap):
+    """{net: channel} for nets in channel order `order`, letting each net
+    share the channel of the net before it in `order` when that is safe.
+
+    A net joins the previous channel only if, for every net already in it,
+    the two buses are at least `gap` apart vertically and neither net has to
+    be left of the other (`must_be_left_of`). Then sharing changes nothing a
+    reader could misread and no crossing: the two buses span disjoint heights,
+    so neither net's run or stubs can meet the other's bus, and neither net's
+    run is level with the other's stubs. Only neighbours in `order` share, so
+    every other pair of nets keeps its left-to-right order.
+    """
+    left_of = must_be_left_of(nets, clearance)
+    spans = {net: _span(nets[net]) for net in order}
+
+    def compatible(a, b):
+        (a_low, a_high), (b_low, b_high) = spans[a], spans[b]
+        apart = a_low - b_high >= gap or b_low - a_high >= gap
+        return apart and (a, b) not in left_of and (b, a) not in left_of
+
     channel_of = {}
-    for layer in state.layers[1:]:
-        # Start with the highest net nearest the consumers, then improve on it.
-        _, order = best_channel_order(gap_nets(state, layer), list(reversed(layer)), clearance)
-        for channel, net in enumerate(order):
-            channel_of[net] = channel
+    channel = -1
+    members = []  # the nets in channel `channel`
+    for net in order:
+        if members and all(compatible(net, other) for other in members):
+            members.append(net)
+        else:
+            channel += 1
+            members = [net]
+        channel_of[net] = channel
     return channel_of
+
+
+def assign_channels(state):
+    """{net: channel position} -- where each net's bus runs, in units of
+    `wire_spacing` from channel 0, the one nearest the consumers.
+
+    The gap is sized for one channel per net (`placement.gap_width`). When
+    nets share channels there are fewer channels than that, and they are
+    spread evenly across the gap rather than packed against the consumers:
+    packed, the remaining buses would sit as close together as ever with the
+    gap's far side left empty, and junction dots would crowd crossings on
+    the neighbouring buses. Spread, distinct channels are never closer
+    together than they would be without sharing.
+    """
+    clearance = state.spacing.wire_clearance - FLOAT_NOISE
+    gap = state.spacing.shared_channel_gap - FLOAT_NOISE
+    position_of = {}
+    for layer in state.layers[1:]:
+        nets = gap_nets(state, layer)
+        # Start with the highest net nearest the consumers, then improve on it.
+        _, order = best_channel_order(nets, list(reversed(layer)), clearance)
+        channel_of = share_channels(nets, order, clearance, gap)
+        num_channels = max(channel_of.values()) + 1
+        step = (len(layer) - 1) / (num_channels - 1) if num_channels > 1 else 0
+        for net, channel in channel_of.items():
+            position_of[net] = channel * step
+    return position_of
 
 
 def _route_net(state, net, channel):

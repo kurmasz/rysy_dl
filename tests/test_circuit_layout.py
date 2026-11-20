@@ -291,3 +291,72 @@ def test_global_placement_keeps_a_long_wire_straight():
     assert len(path) == 4                                # source, two dummies, the sink
     heights = refinement.path_heights(state, path)
     assert max(heights) - min(heights) < 1e-9
+
+
+# ── sharing channels ─────────────────────────────────────────────────────────
+
+
+def test_nets_far_apart_share_a_channel():
+    # a's bus spans 0-1, b's 2-3: 1.0 apart.
+    gap = nets(a=(0.0, 1.0), b=(3.0, 2.0))
+    assert routing.share_channels(gap, ['a', 'b'], clearance=0.1, gap=0.4) == {'a': 0, 'b': 0}
+
+
+def test_nets_closer_than_the_gap_keep_their_own_channels():
+    # 0.3 apart: on one x they would read as one wire with a break in it.
+    gap = nets(a=(0.0, 1.0), b=(2.0, 1.3))
+    assert routing.share_channels(gap, ['a', 'b'], clearance=0.1, gap=0.4) == {'a': 0, 'b': 1}
+
+
+def test_a_run_level_with_another_nets_stub_never_shares_its_channel():
+    # a's output (1.0) is level with b's pin (1.05). Sharing would make a's run
+    # end exactly where b's stub begins: one wire, to the reader. (Only
+    # reachable with a gap smaller than the wire clearance.)
+    gap = nets(a=(1.0, 0.0), b=(2.0, 1.05))
+    assert routing.share_channels(gap, ['b', 'a'], clearance=0.1, gap=0.05) == {'b': 0, 'a': 1}
+
+
+def test_only_neighbours_in_the_order_share():
+    # a and c are far apart, but b (between them in the order) overlaps both,
+    # so c can't join a's channel without jumping over b.
+    gap = nets(a=(0.0, 1.0), b=(0.5, 4.5), c=(4.0, 5.0))
+    assert routing.share_channels(gap, ['a', 'b', 'c'], clearance=0.1, gap=0.4) == {'a': 0, 'b': 1, 'c': 2}
+
+
+def test_a_net_joins_a_channel_only_if_it_is_clear_of_every_net_in_it():
+    gap = nets(a=(0.0, 1.0), b=(2.0, 3.0), c=(3.2, 4.0), d=(5.0, 6.0))
+    # b and c are only 0.2 apart; a, b and d can share, c starts a new channel and d joins it.
+    assert routing.share_channels(gap, ['a', 'b', 'c', 'd'], clearance=0.1, gap=0.4) == \
+        {'a': 0, 'b': 0, 'c': 1, 'd': 1}
+
+
+def _nand_xor_circuit():
+    """out = x' ^ ((x y' z)' ^ (y z)'): the two NANDs feed one XOR, one from
+    above and one from below, with plenty of room between their bends."""
+    return netlist_from(
+        {'x': 'src', 'y': 'src', 'z': 'src', 'ny': 'NOT', 'nx': 'NOT',
+         'n1': 'NAND', 'n2': 'NAND', 'x1': 'XOR', 'out': 'XOR'},
+        [('y', 'ny'), ('x', 'n1'), ('ny', 'n1'), ('z', 'n1'), ('y', 'n2'), ('z', 'n2'),
+         ('n1', 'x1'), ('n2', 'x1'), ('x', 'nx'), ('nx', 'out'), ('x1', 'out')])
+
+
+def test_bends_into_one_gate_from_above_and_below_line_up():
+    netlist = _nand_xor_circuit()
+    state = build_layout(netlist)
+    position = routing.assign_channels(state)
+    assert position['n1'] == position['n2']
+    assert check_layout(netlist, state) == []
+
+
+def test_shared_channels_are_spread_across_the_gap():
+    """Fewer channels than nets are spread evenly over the room the gap has
+    (one channel per net), so distinct channels are never closer together than
+    they would be without sharing, and the furthest is where it always was."""
+    state = compute_layout(_nand_xor_circuit())
+    position = routing.assign_channels(state)
+    for layer in state.layers[1:]:
+        used = sorted({position[net] for net in layer})
+        if len(used) > 1:
+            steps = {round(b - a, 9) for a, b in zip(used, used[1:])}
+            assert len(steps) == 1 and min(steps) >= 1
+            assert used[0] == 0 and abs(used[-1] - (len(layer) - 1)) < 1e-9

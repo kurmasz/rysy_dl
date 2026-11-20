@@ -42,6 +42,11 @@ class SpacingConfig:
     # one line -- worse than a crossing, which at least is unambiguous.
     wire_clearance: float = 0.1
 
+    # Two nets may share a vertical channel only if their vertical wires are at
+    # least this far apart. Closer, two pieces of wire on one x read as one
+    # broken wire (or one wire with a gap). Well above wire_clearance on purpose.
+    shared_channel_gap: float = 0.4
+
 
 @dataclass(frozen=True)
 class Wire:
