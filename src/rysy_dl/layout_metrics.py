@@ -256,7 +256,7 @@ def sample_circuits(db_path, limit, seed):
             ids = sorted(random.Random(seed).sample(ids, limit))
 
         for circuit_id in ids:
-            graph = db.get_entry(circuit_id)['graph']
+            graph = db.get_entry(circuit_id)['netlist']
             if not any('label' in attrs for _, attrs in graph.nodes(data=True)):
                 assign_source_labels(graph)
             yield circuit_id, graph

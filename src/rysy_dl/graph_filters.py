@@ -2,7 +2,9 @@
 graph_filters.py
 
 Boolean functions used to analyze a networkx DiGraph. These functions only consider the graph structure,
-they do not consider any gate assignments.
+they do not consider any gate assignments. The one exception is max_shared_subcircuit_depth (and the
+functions built on it), which treats a NOT gate on an input as part of that input; a graph with no
+gates assigned has no NOT gates, so for it that function is purely structural too.
 """
 
 import networkx as nx
@@ -159,27 +161,48 @@ def max_shared_subcircuit_depth(graph):
     longest path from any source to that node -- the same convention used for overall circuit depth
     (`nx.dag_longest_path_length`). So a shared gate fed directly by inputs has depth 1.
 
+    An inverted input -- a NOT gate (node attribute ``gate == 'NOT'``) whose input is a source --
+    counts as part of that input, like the literal x' in an expression: it has depth 0 and is
+    never a shared node. So NOT gates on a circuit's inputs never change this measure: an inverted
+    input used twice is not a shared term, and a gate fed by x' is no deeper than one fed by x.
+    A NOT anywhere else counts like any other gate.
+
     :param graph: A networkx DiGraph (must be acyclic) representing a circuit.
     :returns: The maximum subcircuit depth over all shared non-source nodes, or 0 if no
-              non-source node is shared (i.e., only sources/inputs are reused).
+              non-source node is shared (i.e., only inputs, possibly inverted, are reused).
     """
     level = {}
     deepest = 0
     for node in nx.topological_sort(graph):
-        level[node] = max((level[p] + 1 for p in graph.predecessors(node)), default=0)
-        if level[node] > 0 and graph.out_degree(node) >= 2:
+        preds = list(graph.predecessors(node))
+        if not preds or _is_inverted_input(graph, node, preds):
+            level[node] = 0
+            continue
+        level[node] = max(level[p] + 1 for p in preds)
+        if graph.out_degree(node) >= 2:
             deepest = max(deepest, level[node])
     return deepest
+
+
+def _is_inverted_input(graph, node, preds):
+    """True if `node` is a NOT gate whose only input (`preds`) is a source."""
+    return (
+        graph.nodes[node].get("gate") == "NOT"
+        and len(preds) == 1
+        and graph.in_degree(preds[0]) == 0
+    )
 
 
 def has_shared_internal_node(graph):
     """
     Verifies that a circuit generated from this graph will have shared intermediate terms.
     
-    In other words, this graph is not a tree, with at least one shared node that is not a source.
+    In other words, this graph is not a tree, with at least one shared node that is not a source
+    (or a NOT gate on a source; see max_shared_subcircuit_depth).
 
     :param graph: A networkx DiGraph representing a circuit.
-    :returns: True if at least one non-source node (a node with in_degree > 0) has an out_degree of at least 2.
+    :returns: True if at least one non-source node (a node with in_degree > 0), other than an
+              inverted input, has an out_degree of at least 2.
     """
     return max_shared_subcircuit_depth(graph) > 0
 
@@ -188,9 +211,11 @@ def only_leaves_shared(graph):
     """
     Verifies that a circuit generated from this graph will not have any shared intermediate terms.
     
-    In other words, this graph is almost a tree, with the only shared nodes being the sources.
+    In other words, this graph is almost a tree, with the only shared nodes being the sources
+    (or NOT gates on sources; see max_shared_subcircuit_depth).
 
     :param graph: A networkx DiGraph representing a circuit.
-    :returns: True if every non-source node (a node with in_degree > 0) has an out_degree of at most 1.
+    :returns: True if every non-source node (a node with in_degree > 0), other than an inverted
+              input, has an out_degree of at most 1.
     """
     return not has_shared_internal_node(graph)

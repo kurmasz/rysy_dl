@@ -29,3 +29,9 @@ rysy_dl generate-circuits --num-inputs 2-4 --num-gates 2-4 --max-nodes 8 --gate-
 # circuit_templates_n3-9: and-only templates of 3 to 9 nodes.
 db="$DB_DIR/circuit_templates_n3-9.sqlite"
 rysy_dl generate-circuits --num-inputs 2-7 --num-gates 1-7 --max-nodes 9 --gate-assignment and-only "$db"
+
+
+# concrete_circuits_3in5g_e13_n8-8: 3 inputs, 5 core gates, up to 8 nodes, up to 13 edges. Every gate assignment, and every reduced NOT pattern for each assignment, so NOT gates are part of the stored circuits (num_gates_total > num_gates_core). The --reject-redundant-inputs filter is used to avoid storing circuits that are equivalent to a smaller circuit with fewer inputs.
+# Since mode graphs with more than 13 nodes will get filtered, we don't bother to analyze them.
+db="$DB_DIR/concrete_circuits_3in5g_e13_n8-8.sqlite"
+rysy_dl generate-circuits --num-inputs 3 --num-gates 5 --gate-assignment all --not-gates all --output-connections any --reject-redundant-inputs --max-edges 13 --workers 0 "$db"

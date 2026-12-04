@@ -12,8 +12,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from rysy_dl import circuit_generator
 from rysy_dl.circuit import Circuit
+from rysy_dl.circuit_analyzer import generate_truth_table
 from rysy_dl.circuit_filters import (
     GATE_ONLY_FILTERS,
+    balanced_gate_mix,
+    balanced_truth_table,
     every_input_affects_output,
     no_absorption,
     no_collapsable_children,
@@ -428,6 +431,60 @@ def test_every_input_affects_output_is_not_a_gate_only_filter():
     # NOTs on source edges change its answer (A + A*B vs. A + A'*B), so it runs after them
     assert every_input_affects_output not in GATE_ONLY_FILTERS
 
+
+
+# ── test balanced_truth_table ────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("expression", [
+    "A ^ B",          # 2 of each
+    "A*B + C",        # 5 ones, 3 zeros
+    "(A + B)*C'",     # 3 ones, 5 zeros
+    "A*B + C*D",      # 7 ones, 9 zeros
+])
+def test_balanced_truth_table_accepts(expression):
+    assert balanced_truth_table(_netlist(expression)) is True
+
+
+@pytest.mark.parametrize("expression", [
+    "A*B",            # one 1
+    "A + B",          # one 0
+    "A*B*C",          # one 1
+    "(A*B*C)'",       # one 0, counting the NOT
+    "A'*B'*C'",       # NOTs on the inputs: still one 1
+])
+def test_balanced_truth_table_rejects(expression):
+    assert balanced_truth_table(_netlist(expression)) is False
+
+
+def test_balanced_truth_table_threshold():
+    netlist = _netlist("A*B*C")                          # one 1, seven 0s
+    assert balanced_truth_table(netlist, min_rows_of_each_value=1) is True
+    assert balanced_truth_table(_netlist("A ^ B"), min_rows_of_each_value=3) is False
+
+
+def test_balanced_truth_table_checks_every_output():
+    # two outputs over 4 rows: NOT A has two 1s and two 0s; A AND B has only one 1
+    graph = nx.DiGraph()
+    graph.add_nodes_from([(0, {"gate": "src"}), (1, {"gate": "src"}),
+                          (2, {"gate": "NOT"}), (3, {"gate": "AND"})])
+    graph.add_edges_from([(0, 2), (0, 3), (1, 3)])
+    assert balanced_truth_table(graph, min_rows_of_each_value=1) is True
+    assert balanced_truth_table(graph) is False
+
+
+@pytest.mark.parametrize("expression", ["A*B + C", "(A ^ B)' + C*D", "A'*(B + C')", "(A + B')*(C ^ D)"])
+def test_balanced_truth_table_counts_match_circuit_analyzer(expression):
+    netlist = _netlist(expression)
+    values = list(generate_truth_table(netlist).values())
+    for threshold in range(1, 9):
+        expected = min(values.count(0), values.count(1)) >= threshold
+        assert balanced_truth_table(netlist, min_rows_of_each_value=threshold) is expected
+
+
+def test_balanced_truth_table_is_not_a_gate_only_filter():
+    # NOTs on source edges change the truth table
+    assert balanced_truth_table not in GATE_ONLY_FILTERS
 
 # ── test no_absorption ───────────────────────────────────────────────────────────────────────────────
 
@@ -850,3 +907,57 @@ def test_no_redundant_gate_inputs_does_not_modify_graph():
     before = sorted(netlist.edges())
     no_redundant_gate_inputs(netlist)
     assert sorted(netlist.edges()) == before
+
+
+# ── test balanced_gate_mix ──────────────────────────────────────────────────────────────────────────
+
+
+def _chain_with_gates(*gates):
+    # A chain src0 -> g0 -> g1 -> ..., each gate also fed by its own source; only the gate
+    # types matter to balanced_gate_mix.
+    graph = nx.DiGraph()
+    prev = "s0"
+    graph.add_node(prev, gate="src")
+    for i, gate in enumerate(gates):
+        node, src = f"g{i}", f"s{i + 1}"
+        graph.add_node(node, gate=gate)
+        graph.add_node(src, gate="src")
+        graph.add_edge(prev, node)
+        graph.add_edge(src, node)
+        prev = node
+    return graph
+
+
+@pytest.mark.parametrize("gates", [
+    ("AND", "OR"),
+    ("NAND", "XOR"),
+    ("AND", "AND", "OR"),                             # AB + CD
+    ("AND", "AND", "OR", "OR"),                       # each type at most twice
+    ("AND", "AND", "AND", "OR", "NAND"),              # three ANDs, but a third type
+    ("AND", "OR", "NAND", "NOR", "XOR"),
+    ("AND", "NOT", "OR"),                             # NOTs aren't counted
+    ("AND", "OR", "AND", "OR", "AND", "NAND", "NAND"),  # 7 gates: a secondary may appear twice
+    ("AND", "OR") * 4 + ("NAND",) * 3 + ("XOR",) * 3,   # 14 gates: three times
+])
+def test_balanced_gate_mix_accepts(gates):
+    assert balanced_gate_mix(_chain_with_gates(*gates))
+
+
+@pytest.mark.parametrize("gates", [
+    (),
+    ("AND",),
+    ("OR", "NOT", "OR"),                              # one type, even with NOTs
+    ("AND", "AND", "AND", "OR"),                      # AND three times, only two types
+    ("AND", "OR", "OR", "OR"),
+    ("AND", "OR", "NAND", "NAND"),                    # secondary repeated in a small circuit
+    ("AND", "OR", "AND", "OR", "XOR", "XOR"),         # 6 gates is still too few
+    ("AND", "OR", "XNOR", "XNOR"),                    # XNOR is secondary too
+    ("AND", "OR", "AND", "OR", "NOR", "NOR", "NOR"),  # 7 gates: not three times
+    ("AND", "OR") * 3 + ("NAND",) * 3 + ("XOR",) * 4,   # 13 gates: not three times
+])
+def test_balanced_gate_mix_rejects(gates):
+    assert not balanced_gate_mix(_chain_with_gates(*gates))
+
+
+def test_balanced_gate_mix_is_gate_only():
+    assert balanced_gate_mix in GATE_ONLY_FILTERS

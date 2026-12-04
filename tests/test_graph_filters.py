@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from rysy_dl import graph_filters
-from rysy_dl.circuit_generator import _add_single_sink, nauty_to_networkx
+from rysy_dl.circuit_generator import _add_single_sink, all_reduced_source_nots, nauty_to_networkx
 from rysy_dl.graph_filters import (
     edges_within_limits,
     has_shared_internal_node,
@@ -460,6 +460,62 @@ def test_max_shared_subcircuit_depth_positive_iff_has_shared_internal_node():
     for graph in graphs:
         assert (max_shared_subcircuit_depth(graph) > 0) == has_shared_internal_node(graph)
 
+
+
+def _netlist(gates, edges):
+    """A netlist whose node n has gate gates[n]."""
+    graph = nx.DiGraph()
+    graph.add_nodes_from((node, {"gate": gate}) for node, gate in gates.items())
+    graph.add_edges_from(edges)
+    return graph
+
+
+def test_max_shared_subcircuit_depth_shared_inverted_input_is_not_shared():
+    # A' feeds both ANDs, like x' used twice in an expression: only an input is reused.
+    graph = _netlist({0: "src", 1: "src", 2: "NOT", 3: "AND", 4: "AND", 5: "OR"},
+                     [(0, 2), (2, 3), (1, 3), (2, 4), (1, 4), (3, 5), (4, 5)])
+    assert max_shared_subcircuit_depth(graph) == 0
+    assert has_shared_internal_node(graph) is False
+    assert only_leaves_shared(graph) is True
+
+
+def test_max_shared_subcircuit_depth_gate_fed_by_inverted_input_is_depth_one():
+    # NOR(A', B) is shared: as deep as NOR(A, B) would be, not one deeper.
+    graph = _netlist({0: "src", 1: "src", 2: "NOT", 3: "NOR", 4: "AND", 5: "OR", 6: "AND"},
+                     [(0, 2), (2, 3), (1, 3), (3, 4), (0, 4), (3, 5), (1, 5), (4, 6), (5, 6)])
+    assert max_shared_subcircuit_depth(graph) == 1
+
+
+def test_max_shared_subcircuit_depth_not_after_a_gate_still_counts():
+    # (A*B)' is shared through a NOT that follows a gate: the NOT is a level of its own.
+    graph = _netlist({0: "src", 1: "src", 2: "AND", 3: "NOT", 4: "OR", 5: "AND", 6: "OR"},
+                     [(0, 2), (1, 2), (2, 3), (3, 4), (0, 4), (3, 5), (1, 5), (4, 6), (5, 6)])
+    assert max_shared_subcircuit_depth(graph) == 2
+
+
+def test_max_shared_subcircuit_depth_unassigned_one_input_node_counts_as_a_gate():
+    # Without a gate attribute, a node with one input is just a node, even right after a source.
+    assert max_shared_subcircuit_depth(_dag((0, 1), (1, 2), (1, 3))) == 1
+
+
+# all_reduced_source_nots never negates a source's first edge, so each case puts the edge that
+# matters second: otherwise no pattern would put a NOT there. (The old rule, which counted NOTs,
+# gave {0, 1} and {1, 2} for these.)
+@pytest.mark.parametrize("gates, edges, expected", [
+    # No gate output shared; input 0 feeds three gates, so some patterns share one NOT (0')
+    # between two of them: depth 0.
+    ({0: "src", 1: "src", 2: "src", 3: "AND", 4: "OR", 5: "AND", 6: "OR"},
+     [(0, 3), (0, 4), (0, 5), (1, 3), (1, 4), (2, 5), (3, 6), (4, 6), (5, 6)], 0),
+    # A shared NOR in a diamond; input 0's second edge goes to it, so some patterns make it
+    # NOR(0', 1): depth 1.
+    ({0: "src", 1: "src", 2: "src", 3: "NOR", 4: "NAND", 5: "OR", 6: "AND"},
+     [(0, 5), (0, 3), (1, 3), (2, 4), (3, 4), (3, 5), (4, 6), (5, 6)], 1),
+])
+def test_max_shared_subcircuit_depth_same_for_every_not_pattern(gates, edges, expected):
+    netlist = _netlist(gates, edges)
+    patterns = list(all_reduced_source_nots(netlist))
+    assert any(gate == "NOT" for p in patterns for _, gate in p.nodes(data="gate"))
+    assert {max_shared_subcircuit_depth(p) for p in patterns} == {expected}
 
 # ── test only_leaves_shared ────────────────────────────────────────────────────────────────────
 

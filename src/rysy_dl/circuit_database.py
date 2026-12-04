@@ -25,6 +25,7 @@ import pickle   # only for reading graphs written in format version 0, in `upgra
 import sqlite3
 from pathlib import Path
 import sys
+import warnings
 from typing import Callable, ClassVar, Optional, TYPE_CHECKING
 
 import networkx as nx
@@ -171,15 +172,16 @@ def stat_filter_where(**filters):
 
 def row_to_record(row):
     """
-    Convert a `sqlite3.Row` (or any mapping with the schema's column names) into a plain dict
-    whose `graph` value is a reconstructed networkx DiGraph rather than an encoded blob.
+    Convert a `sqlite3.Row` (or any mapping with the schema's column names) into a plain dict.
+    The `graph` column's encoded blob becomes a networkx DiGraph under the key 'netlist' (the
+    column keeps its old name so existing database files don't need upgrading).
 
     :param row: A row from the `circuits` table, with column access by name (e.g. `row['graph']`).
     :returns: A dict with keys id, num_gates_core, num_gates_total, num_inputs, depth, max_indegree, max_gate_outdegree,
-              max_input_outdegree, gate_type_mask, max_shared_subcircuit_depth, and graph (a networkx DiGraph).
+              max_input_outdegree, gate_type_mask, max_shared_subcircuit_depth, and netlist (a networkx DiGraph).
     """
     record = {col: row[col] for col in ('id',) + _STAT_COLUMNS}
-    record['graph'] = bytes_to_circuit(row['graph'])
+    record['netlist'] = bytes_to_circuit(row['graph'])
     return record
 
 
@@ -309,15 +311,15 @@ class CircuitDatabase:
 
     def add(self, netlist):
         """
-        Add a circuit, computing all schema columns from `graph`.
+        Add a circuit, computing all schema columns from `netlist`.
 
-        The graph is stored in the `graph` blob column in the compact format of
+        The netlist is stored in the `graph` blob column in the compact format of
         `circuit_serialization.circuit_to_bytes`; `row_to_record` reverses this when reading rows back.
 
         The insert is not necessarily committed immediately -- see the `commit_every` constructor
         argument. Call `commit()` directly if you need this row durable right away.
 
-        :param graph: A networkx DiGraph representing a circuit, as produced by `circuit_generator`.
+        :param netlist: A networkx DiGraph representing a circuit, as produced by `circuit_generator`.
         :returns: The `id` of the newly inserted row.
         """
         stats = circuit_stats(netlist)
@@ -477,6 +479,78 @@ class CircuitDatabase:
         """
         return self._to_circuit(self.get_random_entry(*args, **kwargs))
 
+    def get_random_circuit_until(self, netlist_filters, *, max_attempts=100, on_failure="raise", **db_filters):
+        """
+        Draw random entries (see `get_random_entry`) until one's netlist passes every filter in
+        `netlist_filters`, and return it as a `Circuit` (see `get_random_circuit`).
+
+        Use this for requirements the database's columns can't express, such as a balanced mix of
+        gate types or a truth table with enough 0s and 1s. The keyword arguments that select on
+        columns (`num_inputs`, `num_gates_core`, ...) are checked by the query itself, so prefer
+        them where they apply: they never cost a redraw.
+
+        :param netlist_filters: Functions that each take a netlist and return True if it is
+                                acceptable, e.g. ``circuit_filters.balanced_gate_mix``. They see the
+                                netlist as stored, before the `Circuit` is built, so its sources may
+                                not be labeled yet (a truth table without `variable_order` doesn't
+                                need labels). They must not change the netlist. When `on_failure` is
+                                ``"best"``, list them in priority order, most important first.
+        :param max_attempts: How many entries to draw before giving up.
+        :param on_failure: What to do if none of the `max_attempts` entries passes every filter:
+                           ``"raise"`` raises a RuntimeError; ``"best"`` returns the best circuit
+                           drawn and issues a warning naming the filters it fails. Netlists are
+                           compared on the filters in order: the one passing the first filter on
+                           which they differ is better (ties go to the earlier draw).
+        :param db_filters: Requirements the database query checks, such as `num_inputs` or
+                           `num_gates_core`; passed on to `get_random_entry`.
+        :returns: A `Circuit`, or ``None`` if no entry matches `db_filters` and they include
+                  ``allow_empty_result=True``.
+        :raises ValueError: If `max_attempts` is less than 1 or `on_failure` is not one of the above.
+        :raises RuntimeError: If no netlist passes and `on_failure` is ``"raise"``.
+        """
+        if max_attempts < 1:
+            raise ValueError(f"max_attempts must be at least 1, not {max_attempts!r}")
+        if on_failure not in ("raise", "best"):
+            raise ValueError(f"on_failure must be 'raise' or 'best', not {on_failure!r}")
+        netlist_filters = tuple(netlist_filters)
+
+        best, best_results = None, None
+        for _ in range(max_attempts):
+            entry = self.get_random_entry(**db_filters)
+            if entry is None:
+                return None
+            netlist = entry['netlist']
+            if on_failure == "raise":
+                # Only whether it passes everything matters, so stop at the first failure.
+                if all(f(netlist) for f in netlist_filters):
+                    return self._to_circuit(entry)
+                continue
+            results = tuple(bool(f(netlist)) for f in netlist_filters)
+            if all(results):
+                return self._to_circuit(entry)
+            # Tuples compare element by element, and True > False, so this keeps the entry
+            # that passes the first filter on which the two differ.
+            if best_results is None or results > best_results:
+                best, best_results = entry, results
+
+        if on_failure == "raise":
+            raise RuntimeError(
+                f"none of {max_attempts} netlists drawn passed every filter "
+                f"(db filters: {db_filters})"
+            )
+        failed = [_filter_name(f) for f, passed in zip(netlist_filters, best_results) if not passed]
+        warnings.warn(
+            f"none of {max_attempts} netlists drawn passed every filter; returning one that fails "
+            f"{', '.join(failed)} (db filters: {db_filters})",
+            stacklevel=2,
+        )
+        return self._to_circuit(best)
+
+
+def _filter_name(f):
+    """A readable name for a filter function, for messages."""
+    name = getattr(f, "__qualname__", None) or getattr(f, "__name__", None)
+    return name if name else repr(f)
 
 def create(db_path):
     """

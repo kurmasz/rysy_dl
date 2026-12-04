@@ -12,7 +12,9 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from rysy_dl import circuit_database
+from rysy_dl import Circuit
 from rysy_dl.circuit_database import CircuitDatabase, stat_filter_where
+from rysy_dl.circuit_filters import balanced_gate_mix
 from rysy_dl.circuit_serialization import circuit_to_serializable
 
 
@@ -79,7 +81,7 @@ def test_iterate_entries_exact_value(db):
     entries = list(db.iterate_entries(num_inputs=4))
 
     assert [entry['id'] for entry in entries] == [3]
-    assert isinstance(entries[0]['graph'], nx.DiGraph)
+    assert isinstance(entries[0]['netlist'], nx.DiGraph)
 
 
 def test_iterate_entries_range_is_inclusive(db):
@@ -142,6 +144,18 @@ def test_circuit_stats_records_max_shared_subcircuit_depth():
 
     assert circuit_database.circuit_stats(graph)['max_shared_subcircuit_depth'] == 2
 
+
+
+def test_circuit_stats_shared_depth_ignores_inverted_inputs():
+    # A' feeds both ANDs: an inverted input, not a shared term.
+    graph = nx.DiGraph()
+    graph.add_nodes_from([0, 1], gate='src')
+    graph.add_node(2, gate='NOT')
+    graph.add_nodes_from([3, 4], gate='AND')
+    graph.add_node(5, gate='OR')
+    graph.add_edges_from([(0, 2), (2, 3), (1, 3), (2, 4), (1, 4), (3, 5), (4, 5)])
+
+    assert circuit_database.circuit_stats(graph)['max_shared_subcircuit_depth'] == 0
 
 def _with_source_nots():
     """(A' * B) + (A * B'): inputs 0 and 1, NOTs 2 and 3, ANDs 4 and 5, output OR 6."""
@@ -240,7 +254,7 @@ def test_upgraded_database_matches_a_new_one(old_db_path, tmp_path):
         db.add(_with_source_nots())
 
     with CircuitDatabase(old_db_path, read_only=True) as old, CircuitDatabase(new_path, read_only=True) as new:
-        strip = lambda records: [{k: v for k, v in r.items() if k != 'graph'} for r in records]
+        strip = lambda records: [{k: v for k, v in r.items() if k != 'netlist'} for r in records]
         assert strip(old.query()) == strip(new.query())
 
 
@@ -345,7 +359,7 @@ def test_upgrade_keeps_graphs_identical(old_db_path):
     before = [_and_tree(3), _with_source_nots()]
     circuit_database.upgrade(old_db_path)
     with CircuitDatabase(old_db_path, read_only=True) as db:
-        after = [record['graph'] for record in db.query()]
+        after = [record['netlist'] for record in db.query()]
     for a, b in zip(after, before):
         assert list(a.nodes(data=True)) == list(b.nodes(data=True))
         assert list(a.edges()) == list(b.edges())
@@ -431,3 +445,105 @@ def test_database_without_index_still_opens(tmp_path):
     conn.close()
     with CircuitDatabase(path, read_only=True) as db:
         assert db.query() == []
+
+
+# ── test get_random_circuit_until ─────────────────────────────────────────────────────────────
+
+
+def _num_inputs(netlist):
+    return sum(1 for node in netlist if netlist.in_degree(node) == 0)
+
+
+def _draw_in_order(monkeypatch, db, items):
+    """Make db.get_random_entry return entries whose netlists are `items`, in order, and make the
+    circuit factory return the netlist itself, so a test sees which item was chosen. Returns the
+    kwargs of each get_random_entry call."""
+    calls = []
+    items = iter(items)
+
+    def fake(**kwargs):
+        calls.append(kwargs)
+        return {"netlist": next(items)}
+
+    monkeypatch.setattr(db, "get_random_entry", fake)
+    monkeypatch.setattr(db, "_circuit_factory", lambda entry: entry["netlist"])
+    return calls
+
+
+def test_get_random_circuit_until_returns_a_passing_circuit(db):
+    for _ in range(20):
+        circuit = db.get_random_circuit_until([lambda n: _num_inputs(n) >= 4], num_inputs=None)
+        assert isinstance(circuit, Circuit)
+        assert _num_inputs(circuit.netlist) >= 4
+
+
+def test_get_random_circuit_until_passes_db_filters_on(db):
+    circuit = db.get_random_circuit_until([], num_inputs=3)
+    assert _num_inputs(circuit.netlist) == 3
+
+
+def test_get_random_circuit_until_filters_see_netlists(db):
+    seen = []
+    db.get_random_circuit_until([lambda n: seen.append(n) or True], num_inputs=None)
+    assert isinstance(seen[0], nx.DiGraph)
+
+
+def test_get_random_circuit_until_accepts_circuit_filters_directly(db):
+    # every AND tree in the fixture uses one gate type, so balanced_gate_mix rejects them all
+    with pytest.raises(RuntimeError):
+        db.get_random_circuit_until([balanced_gate_mix], num_inputs=None, max_attempts=5)
+
+
+def test_get_random_circuit_until_stops_at_first_pass(monkeypatch, db):
+    calls = _draw_in_order(monkeypatch, db, [1, 2, 3, 4])
+    assert db.get_random_circuit_until([lambda c: c >= 3], num_gates_core=2) == 3
+    assert calls == [{"num_gates_core": 2}] * 3
+
+
+def test_get_random_circuit_until_raises_when_nothing_passes(monkeypatch, db):
+    _draw_in_order(monkeypatch, db, [1, 2, 3])
+    with pytest.raises(RuntimeError, match="none of 3"):
+        db.get_random_circuit_until([lambda n: False], max_attempts=3)
+
+
+def test_get_random_circuit_until_best_prefers_earlier_filters(monkeypatch, db):
+    # Each draw is the tuple of results its filters give; the filters are in priority order.
+    draws = [(False, True, True), (True, False, False), (True, False, True), (True, False, True)]
+    _draw_in_order(monkeypatch, db, draws)
+    filters = [lambda n: n[0], lambda n: n[1], lambda n: n[2]]
+    with pytest.warns(UserWarning, match="returning one that fails"):
+        best = db.get_random_circuit_until(filters, max_attempts=4, on_failure="best")
+    # (True, False, True) beats (False, True, True) because of the first filter and
+    # (True, False, False) because of the third; ties go to the earlier draw.
+    assert best is draws[2]
+
+
+def test_get_random_circuit_until_best_warning_names_failed_filters(monkeypatch, db):
+    def wide_enough(netlist):
+        return True
+
+    def balanced(netlist):
+        return False
+
+    _draw_in_order(monkeypatch, db, ["a", "b"])
+    with pytest.warns(UserWarning, match="fails .*balanced") as record:
+        db.get_random_circuit_until([wide_enough, balanced], max_attempts=2, on_failure="best")
+    assert "wide_enough" not in str(record[0].message)
+
+
+def test_get_random_circuit_until_best_does_not_warn_when_one_passes(monkeypatch, db, recwarn):
+    _draw_in_order(monkeypatch, db, [1, 5])
+    assert db.get_random_circuit_until([lambda n: n > 2], on_failure="best") == 5
+    assert not recwarn.list
+
+
+def test_get_random_circuit_until_no_matching_rows(db):
+    assert db.get_random_circuit_until([lambda n: True], num_inputs=9, allow_empty_result=True) is None
+    with pytest.raises(ValueError):
+        db.get_random_circuit_until([lambda n: True], num_inputs=9)
+
+
+@pytest.mark.parametrize("kwargs", [{"max_attempts": 0}, {"on_failure": "last"}])
+def test_get_random_circuit_until_rejects_bad_arguments(db, kwargs):
+    with pytest.raises(ValueError):
+        db.get_random_circuit_until([], **kwargs)

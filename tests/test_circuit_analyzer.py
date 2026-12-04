@@ -77,3 +77,64 @@ def test_evaluate_circuit_rejects_missing_variable_name():
     circuit = _make_y_and_not_x_circuit()
     with pytest.raises(ValueError):
         evaluate_circuit(circuit, 0, variable_order=['x'])
+
+
+# ---------------------------------------------------------------------------
+# circuit_to_expression(sort_literals=...)
+# ---------------------------------------------------------------------------
+
+from rysy_dl.boolean_expression_parser import parse_boolean_expression
+from rysy_dl.boolean_expression_to_netlist import build_netlist
+from rysy_dl.circuit import Circuit
+from rysy_dl.circuit_analyzer import circuit_to_expression
+
+
+def _expr(text, **kwargs):
+    netlist = build_netlist(parse_boolean_expression(text))
+    return circuit_to_expression(netlist, **kwargs)
+
+
+def test_default_does_not_sort_operands():
+    assert _expr("C*B'*A") == "CB'A"
+    assert _expr("C*B'*A", sort_literals=False) == "CB'A"
+
+
+def test_sort_literals_sorts_terminals_and_negated_terminals_by_name():
+    assert _expr("C*B'*A", sort_literals=True) == "AB'C"
+    assert _expr("D + B + C' + A", sort_literals=True) == "A + B + C' + D"
+
+
+def test_sort_literals_puts_variable_before_its_complement():
+    assert _expr("A' + B + A", sort_literals=True) == "A + A' + B"
+
+
+def test_sort_literals_puts_literals_before_subexpressions_in_original_order():
+    assert _expr("(D + B)*C*(A + E)*A", sort_literals=True) == "AC(B + D)(A + E)"
+
+
+def test_sort_literals_applies_recursively():
+    assert _expr("(D*C) + (B*A)", sort_literals=True) == "CD + AB"
+
+
+def test_sort_literals_does_not_treat_not_of_gate_as_literal():
+    assert _expr("(C + B)' * A", sort_literals=True) == "A(B + C)'"
+
+
+def test_sort_literals_xor_and_latex():
+    assert _expr("B ^ A", sort_literals=True) == "A ^ B"
+    assert _expr("C*B'*A", format='latex', sort_literals=True) == "A\\overline{B}C"
+
+
+def test_sort_literals_preserves_truth_table():
+    text = "(D + B)*C'*(E ^ A)"
+    netlist = build_netlist(parse_boolean_expression(text))
+    sorted_text = circuit_to_expression(netlist, sort_literals=True, implicit_and=False)
+    resorted = build_netlist(parse_boolean_expression(sorted_text))
+    order = ['A', 'B', 'C', 'D', 'E']
+    assert generate_truth_table(netlist, order) == generate_truth_table(resorted, order)
+
+
+def test_circuit_to_expression_passes_sort_literals_through():
+    circuit = Circuit(build_netlist(parse_boolean_expression("C*B*A")))
+    assert circuit.to_expression(format='ascii') == "CBA"
+    assert circuit.to_expression(format='ascii', sort_literals=True) == "ABC"

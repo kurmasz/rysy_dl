@@ -370,7 +370,7 @@ def cmd_view_circuits(args):
             num_shown = 0
             for record in records:
                 num_shown += 1
-                netlist = record['graph']
+                netlist = record['netlist']
 
                 # circuit_generator.assign_gates_randomly(netlist)
                 # The id is shown in the title so it can be passed to --id later to redisplay this same circuit.

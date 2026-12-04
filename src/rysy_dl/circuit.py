@@ -33,7 +33,7 @@ class Circuit:
     @classmethod
     def from_entry(cls, entry):
         """Build a Circuit from a database record (see `circuit_database.row_to_record`)."""
-        return cls(entry['graph'])
+        return cls(entry['netlist'])
 
     @classmethod
     def from_expression(cls, expression):
@@ -153,8 +153,9 @@ class Circuit:
     def layout_png(self):
         return circuit_layout.layout_circuit_png(self.netlist)
 
-    def to_expression(self, format='latex', implicit_and=True):
-        return circuit_analyzer.circuit_to_expression(self.netlist, format, implicit_and)
+    def to_expression(self, format='latex', implicit_and=True, sort_literals=False):
+        return circuit_analyzer.circuit_to_expression(self.netlist, format, implicit_and,
+                                                      sort_literals=sort_literals)
 
     def evaluate(self, input_value, variable_order=None):
         return circuit_analyzer.evaluate_circuit(self.netlist, input_value, variable_order)

@@ -101,7 +101,7 @@ def corpus(db_paths=(None,), limit=DEFAULT_LIMIT, seed=DEFAULT_SEED,
                 ids = sorted(random.Random(seed).sample(ids, limit))
 
             for circuit_id in ids:
-                stored = db.get_entry(circuit_id)['graph']
+                stored = db.get_entry(circuit_id)['netlist']
                 for variant in range(variants + 1):
                     netlist = stored.copy()
                     if variant:
