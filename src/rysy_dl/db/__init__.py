@@ -10,8 +10,9 @@ with no extra wiring needed in either case.
 from pathlib import Path
 
 DB_DIR = Path(__file__).parent
-DEFAULT_DB_PATH = DB_DIR / 'circuit_templates_n3-8.sqlite'
+# DEFAULT_DB_PATH = DB_DIR / 'circuit_templates_n3-8.sqlite'
 DEFAULT_DB_PATH = DB_DIR / 'concrete_circuits_n4-8.sqlite'
+# DEFAULT_DB_PATH = DB_DIR / 'concrete_circuits_3in5g_e13_n8-8_gatemix.sqlite'
 
 def resolve_db_path(db_path):
     """

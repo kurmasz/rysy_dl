@@ -1,17 +1,46 @@
 # Rysy_dl
 
-This Python library supports the creation and use of combinatorial circuits used for "ask-me-another" exercises.[^ask-me-another] It includes:
+This Python library supports the creation and use of combinational circuits used for "ask-me-another" exercises.[^ask-me-another] It includes:
 
 * A command-line tool for generating a database of circuits
-* filters to remove unsuitable circuits from consideration for use in exercises
-* functions to randomly modify a circuit (thereby generating a new problem)
+* filters to select circuits with desired properties
 * functions to generate a circuit's diagram, Boolean expression and/or truth table
 
 It is difficult to randomly generate circuits that are suitable for practice problems. Simple generation 
 techniques tend to over-sample certain underlying structures. Such techniques also tend to produce "dumb"
-circuits (e.g., a circuit with an AND gate that has both `X` and `X'` as inputs).
+circuits (e.g., a circuit with an AND gate that has both `X` and `X'` as inputs). 
 
-At a high level, our approach is to generate many circuits and filter the bad ones out. The challenge 
+Instead of trying to randomly generate desirable circuits, our approach is to conceptually enumerate all 
+possible circuits, then filter 
+out the ones that are not desirable. Defining the filters that identify 
+undesirable circuits is much easier than finding algorithms that randomly generate desirable ones. Enumerating all the circuits ensures that each underlying structure is represented proportionally.
+
+Of course, the number of possible circuits is so large that it is not tractable to enumerate all of them
+(at least for more than 3 or 4 inputs and gates). Therefore, our generation does not actually generate every 
+possible circuit, but instead applies filters at several levels to prune entire groups of potential circuits that 
+we can determine won't be useful. Running the circuit generator produces 
+a large, but manageable database of circuits that can then be queried by question generators for circuits
+that have the specific properties needed for a given question.  
+
+We designed `rysy_dl` to support both offline and online question generation.
+
+Offline question generation would be, for example, preparing pencil-and-paper exams.  Instructors can write code 
+that (a) randomly chooses a circuit from the database that passes a set of filters, then insert (b) the 
+chosen circuit into a `.tex` document (or similar document platform).
+
+Online question generation is when an online assessment platform, such as PrairieLearn, runs code 
+to generate questions on the fly when students begin an assessment. The challenge in this case is to make sure that (a) the database 
+is small enough to be acceptable to the assessment platform [^db-and-pl], and 
+(b) the percentage of circuits that pass the filters is large enough that selecting an acceptable circuit can be done quickly.
+
+We address these online generation limitations by running the filters off-line to produce a fixed library of circuits for each question.
+Each entry in the database is about 100 bytes, so a library of 10,000 circuits is only about 1MB. Storing 1MB for each of a dozen or so questions matches the expected course behavior much better than including a single multi-GB database file. In addition, these pre-generated, per-question databases contain only desirable circuits, so there is no need for further filtering and only minimal need for additional  processing.
+
+STOP HERE
+
+
+
+ The challenge 
 is to find a balance between 
    * The size of the circuit database and
    * The amount of work to be done "live" when generating a new exercise for a student.
@@ -188,3 +217,5 @@ MIT -- see [LICENSE](LICENSE).
 
 [^ask-me-another]: An "ask-me-another" exercise is a practice question that students can repeat as often as they like, 
     getting a new, randomly generated variant (here, a different circuit) each time.
+
+[^db-and-pl]: The main challenge with PrairieLearn is that course content is stored in a git repo. Placing a huge database file in a git repo is wasteful because git is optimized for storing and managing versions of text files. In addition, most course content in PrairieLearn is only a few tens of MB. Including a database that is hundreds, or thousands of GB would mean the course would require far more storage resources that are typically budgeted for a single course. 
