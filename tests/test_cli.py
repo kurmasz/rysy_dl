@@ -401,6 +401,67 @@ def test_cmd_generate_circuits_reports_nauty_setup_error(tmp_path, monkeypatch, 
     assert "nauty setup problem" in capsys.readouterr().err
 
 
+def _clock(monkeypatch, *readings):
+    """Make cli's time.perf_counter return `readings`, in order."""
+    values = iter(readings)
+    monkeypatch.setattr(cli.time, 'perf_counter', lambda: next(values))
+
+
+def test_cmd_generate_circuits_reports_run_time_and_database_size(tmp_path, monkeypatch, capsys):
+    db_path = tmp_path / "circuits.sqlite"
+    monkeypatch.setattr(cli, 'generate_circuits_in_ranges', lambda **kw: None)
+    _clock(monkeypatch, 100.0, 165.0)
+
+    cli.cmd_generate_circuits(make_args(db_name=str(db_path)))
+
+    size = cli._format_size(db_path.stat().st_size)
+    assert capsys.readouterr().out.splitlines()[-1] == f"Finished in 1m 05s; {db_path} is {size}"
+
+
+def test_cmd_generate_circuits_reports_the_resolved_path_of_an_at_name(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, 'generate_circuits_in_ranges', lambda **kw: None)
+
+    cli.cmd_generate_circuits(make_args(db_name='@reported.sqlite'))
+
+    assert str(tmp_path / 'user_dbs' / 'reported.sqlite') in capsys.readouterr().out
+
+
+def test_cmd_generate_circuits_dry_run_reports_run_time_only(monkeypatch, capsys):
+    monkeypatch.setattr(cli, 'generate_circuits_in_ranges', lambda **kw: None)
+    _clock(monkeypatch, 5.0, 7.5)
+
+    cli.cmd_generate_circuits(make_args(dry_run=True))
+
+    assert capsys.readouterr().out.splitlines()[-1] == "Finished in 2.5s (dry run: no database written)"
+
+
+def test_cmd_generate_circuits_without_a_database_file_reports_run_time_only(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli.circuit_database, 'create', lambda p: None)
+    monkeypatch.setattr(cli.circuit_database, 'CircuitDatabase', lambda p: FakeDB())
+    monkeypatch.setattr(cli, 'generate_circuits_in_ranges', lambda **kw: None)
+    _clock(monkeypatch, 0.0, 3725.0)
+
+    cli.cmd_generate_circuits(make_args(db_name=str(tmp_path / "never_written.sqlite")))
+
+    assert capsys.readouterr().out.splitlines()[-1] == "Finished in 1h 02m 05s"
+
+
+@pytest.mark.parametrize("seconds, text", [
+    (0.04, "0.0s"), (4.25, "4.2s"), (59.9, "59.9s"), (60, "1m 00s"), (187.4, "3m 07s"),
+    (3599.6, "1h 00m 00s"), (7509, "2h 05m 09s"),
+])
+def test_format_duration(seconds, text):
+    assert cli._format_duration(seconds) == text
+
+
+@pytest.mark.parametrize("num_bytes, text", [
+    (0, "0 B"), (1023, "1023 B"), (1024, "1.0 KB"), (24576, "24.0 KB"),
+    (int(4.4 * 1024 ** 2), "4.4 MB"), (3 * 1024 ** 3, "3.0 GB"), (2048 * 1024 ** 4, "2048.0 TB"),
+])
+def test_format_size(num_bytes, text):
+    assert cli._format_size(num_bytes) == text
+
+
 # ── cmd_layout ──────────────────────────────────────────────────────────────
 
 def test_cmd_layout_missing_file_exits(tmp_path, capsys):

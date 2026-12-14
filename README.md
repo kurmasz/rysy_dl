@@ -42,7 +42,6 @@ Each entry in the database is about 100 bytes, so a database of 10,000 circuits 
 
 ## High-Level Workflow
 
-
   1. Instal `rysy_dl` and [`nauty`](https://pallini.di.uniroma1.it/) (needed by the circuit generator)
   2. Run `circuit-generator` to generate a large, local database of circuits
   3. Define filters for each question. (One common filter is to ensure each circuit has a mix of gates.)
@@ -66,7 +65,7 @@ a database whose name begins with `@builtin_`.
 
 ## Installation
 
-`rysy_dl` requires Python 3.9 or greater.
+### Step 1: Install `rysy_dl`
 
 ```
 pip install rysy_dl
@@ -74,9 +73,12 @@ pip install rysy_dl
 
 This installs the `rysy_dl` library along with the `rysy_dl` command-line tool.
 
-### `nauty`
+(If you prefer to install from source, use `pip install -e path/to/source`)
 
-The circuit generator ensures a uniform distribution of circuit structures by using an external tool called [`nauty`](https://pallini.di.uniroma1.it/) 
+### Step 2: Install `nauty`
+
+A circuit's structure can be represented as an acyclic directed grap (DAG). The circuit generator ensures a uniform distribution of 
+circuit structures by using an external tool called [`nauty`](https://pallini.di.uniroma1.it/) 
 to enumerate the underlying DAGs. You must  install `nauty` in order to build your own database of graphs. (You don't need it just to use a previously-created database.)
 
 * **macOS:** `brew install nauty`
@@ -97,6 +99,25 @@ to enumerate the underlying DAGs. You must  install `nauty` in order to build yo
 Package managers put the programs on your `PATH`, so no extra setup is needed. If you built `nauty` from source, set `NAUTY` 
 to the build directory (e.g., `export NAUTY=$HOME/nauty2_9_3`), pass `--nauty-dir`, or add the build directory to your `PATH`.
 
+### Step 3: Point `rysy_dl` at `nauty`
+
+If you are planning to build a local database, and if your installation process did not put `geng` and `directg` in your `PATH`, then set `NAUTY` to the directory containing these programs:
+
+`export NAUTY=/path/to/nauty`
+
+### Step 4: Generate a local database
+
+Run `rysy_dl generate-dbs --list` to see a list of pre-defined circuit databases.
+
+Run `rysy_dl generate-dbs name-of-db` to generate one.
+
+By default, databases will be placed in `$HOME/.rysy_dl/db`. 
+You can set `RYSY_DB_DEFAULT_DIR` to specify a different default.
+
+See [generate_dbs] for more details and options.
+
+
+# _STOP HERE_
 
 ## Setup and Testing
 

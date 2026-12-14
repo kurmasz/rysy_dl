@@ -12,6 +12,7 @@ import os
 import pickle
 import random
 import sys
+import time
 from . import circuit_database
 from . import circuit_filters
 from .circuit_generator import DEFAULT_ALL_GATE_ASSIGNMENT_FILTERS, generate_circuits_in_ranges, plan_dag_sizes
@@ -270,12 +271,43 @@ def cmd_generate_circuits(args):
     )
 
     if args.dry_run:
+        start = time.perf_counter()
         _run_generate(db=None, dry_run=True, **run_options)
+        print(f"Finished in {_format_duration(time.perf_counter() - start)} (dry run: no database written)")
         return
 
     _prepare_output_db(args.db_name, args.if_exists)
+    # Timed from here, so time spent answering the insert/overwrite prompt isn't counted.
+    start = time.perf_counter()
     with circuit_database.CircuitDatabase(args.db_name) as db:
         _run_generate(db=db, **run_options)
+    message = f"Finished in {_format_duration(time.perf_counter() - start)}"
+    db_path = resolve_db_path(args.db_name)
+    if os.path.exists(db_path):   # measured after closing, so everything has been written
+        message += f"; {db_path} is {_format_size(os.path.getsize(db_path))}"
+    print(message)
+
+
+def _format_duration(seconds):
+    """'4.2s', '3m 07s', or '2h 05m 09s'."""
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    minutes, secs = divmod(round(seconds), 60)
+    if minutes < 60:
+        return f"{minutes}m {secs:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes:02d}m {secs:02d}s"
+
+
+def _format_size(num_bytes):
+    """'512 B', '24.0 KB', '4.4 MB', ... (powers of 1024, as `ls -lh` shows them)."""
+    if num_bytes < 1024:
+        return f"{num_bytes} B"
+    size = float(num_bytes)
+    for unit in ('KB', 'MB', 'GB', 'TB'):
+        size /= 1024
+        if size < 1024 or unit == 'TB':
+            return f"{size:.1f} {unit}"
 
 
 def _prepare_output_db(db_name, if_exists):
