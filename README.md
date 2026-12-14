@@ -11,17 +11,16 @@ The library includes:
 
 ## Motivation and High-Level Approach
 
-It is difficult to randomly generate circuits that are suitable for combinational circuit problems. At a high level there are two main approaches, each with its own shortcomings. 
+It is difficult to randomly generate circuits that are suitable for combinational circuit problems. At a high level there are two main approaches, each with its own shortcomings: 
   1. Simple generation techniques tend to (a) over-sample certain underlying structures and (b) produce "dumb" circuits (e.g., a circuit with an AND gate that has both `X` and `X'` as inputs). One way to avoid these limitations is to 
   2. enumerate all possible circuit and remove the undesirable ones. This enumeration approach, however, is time- and space-consuming for small circuits (up to about 5 gates), and intractable for circuits with as few as six gates. 
 
-`rysy_dl` balances the two approaches. The circuit generator enumerates enough circuits to produce a sufficiently large library with a reasonable distribution, and can do so in a few hours on a personal device while requiring the storage of at most a few gigabytes of data. (We then sample this 
-resulting database in order to limit the amount of the circuit data is checked into a PrarieLearn courses's git repository to a few MB per question.)
+`rysy_dl` balances the two approaches. The circuit generator enumerates enough circuits to produce a sufficiently large library with a reasonable distribution (and can do so in a few hours on a personal device while requiring the storage of at most a few gigabytes of data). Users then choose a reasonably sized (< 1MB) random subset of this resulting database and include it with the PrarieLearn question.
 
-Instead of trying to randomly generate desirable circuits, our approach is to conceptually enumerate all 
-possible circuits, then filter 
+
+Our high-level approach is to conceptually enumerate all possible circuits, then filter 
 out the ones that are not desirable. Defining the filters that identify 
-undesirable circuits is much more straightforward than finding algorithms that randomly generate desirable circuits. Enumerating all the circuits ensures that each underlying structure is represented proportionally.
+undesirable circuits is much more straightforward than developing algorithms that randomly generate desirable circuits. Enumerating all the circuits ensures that each underlying structure (i.e., directed acyclic graph) is represented proportionally.
 
 Of course, it is not tractable to enumerate all possible circuits
 (at least for more than 3 or 4 inputs and gates). Therefore, `rysy_dl`'s generator does not actually generate every possible circuit, but instead applies filters at several levels to prune entire groups of potential circuits that are highly unlikely to be desirable for exercises. Running the circuit generator produces 
@@ -43,22 +42,12 @@ Each entry in the database is about 100 bytes, so a database of 10,000 circuits 
 
 ## High-Level Workflow
 
-Regardless of your specific use case, begin by 
 
-  1. Installing `rysy_dl`,
-  2. Installing [`nauty`](https://pallini.di.uniroma1.it/) (needed by the circuit generator)
-  2. Running `circuit-generator` to generate a large, local database of circuits
-
-If you are preparing a set of questions offline:
-
-   1. Write python code that calls `get_random_circuit` with the desired set of filters
-   2. Insert the resulting circuit into the problem
-
-If you are preparing a PrairieLearn question (or other online question on a platform that won't be happy with a large db file)
-
-   1. Write python code that calls `build_question_db` with the desired set of filters
-   2. Place the resulting small question-specific database in the question's data folder
-   3. Prepare the question, and have `server.py` call `get_random_circuit` on the question-specific db
+  1. Instal `rysy_dl` and [`nauty`](https://pallini.di.uniroma1.it/) (needed by the circuit generator)
+  2. Run `circuit-generator` to generate a large, local database of circuits
+  3. Define filters for each question. (One common filter is to ensure each circuit has a mix of gates.)
+  4. Write question generation code that applies the filters, randomly selects a passing circuit, and 
+     inserts it into the question. (The filters can be applied either online or offline.)
 
 
 ## Database Locations and Names
@@ -73,40 +62,6 @@ databases whose names begin with `@`. If `RYSY_DL_DB_DIR` is not set, the librar
 `rysy_dl` first looks in the package's own `db` directory for files beginning with `@`. However, every builtin
 database will begin with `builtin_`. Furthermore, `rysy_dl` will raise an error if a user attempts to create
 a database whose name begins with `@builtin_`.
-
-
-# STOP HERE
-
-
-
- The challenge 
-is to find a balance between 
-   * The size of the circuit database and
-   * The amount of work to be done "live" when generating a new exercise for a student.
-
-The number of possible circuits grows exponentially. It is not possible to enumerate them all, 
-much less store all of the good ones inside a content tool like PrairieLearn.  
-At the same time, the process of repeatedly generating 
-random circuits until one is judged to be good is too time and resource intensive to be done 
-in real time as students work through an assignment. 
-
-`rysy_dl` balances these two concerns by breaking circuit generation into two phases:
-
-* An offline _enumeration_ phase that builds a database containing one example circuit for each possible underlying graph. 
-* A _gate assignment_ phase where gates are randomly assigned to a circuit randomly selected from the database.
-
-By starting with a circuit in the database, we know we have a suitable base (e.g., a circuit with a reasonable number of
-sources, and where all the gates have a reasonable fan-in and fan-out). Gates are assigned "live" when the student 
-opens an assessment; but, the expected number of random gate assignments generated before finding one that produces a "good" circuit is small.  
-In addition, the process of (approximately) producing a uniform distribution of gate assignments is much more straightforward than the process
-of randomly producing a random circuit structure (i.e., the underlying DAG) with a uniform distribution.
-
-## Terms
-  * _graph_ / _digraph_: The raw directed acyclic graph (DAG) that underlies a circuit. No gates have been assigned to nodes.
-  * _netlist_: A `networkx` graph object with sources and gates assigned to nodes.
-  * _circuit_: An instance of the `Circuit` class. The `Circuit` class is a "thin" class that 
-    delegates to functions in various circuit-related modules. Tools like PrairieLearn will primarily interact
-    with `Circuit` objects.
 
 
 ## Installation
