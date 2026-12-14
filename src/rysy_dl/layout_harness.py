@@ -428,8 +428,9 @@ def main(argv=None):
     snapshot_parser.add_argument('directory')
     snapshot_parser.add_argument('--db', action='append', default=None,
                                  help="Circuit database to sample; repeat to sample several "
-                                      "(default: the packaged one). A '@name' path is resolved "
-                                      "against the rysy_dl.db package.")
+                                      "(default: the packaged one). A '@name' path names a database "
+                                      "in rysy_dl's own folder or in RYSY_DL_DB_DIR (default "
+                                      "~/.rysy_dl/db).")
     snapshot_parser.add_argument('--limit', type=int, default=DEFAULT_LIMIT,
                                  help=f"Circuits to sample from each database; 0 takes them all "
                                       f"(default: {DEFAULT_LIMIT}).")

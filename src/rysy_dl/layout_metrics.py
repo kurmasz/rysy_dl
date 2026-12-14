@@ -323,7 +323,8 @@ def main(argv=None):
         description="Score circuit_layout's output over a corpus of circuits.")
     parser.add_argument('--db', default=None,
                         help="Circuit database to sample (default: the packaged database). "
-                             "A '@name' path is resolved against the rysy_dl.db package.")
+                             "A '@name' path names a database in rysy_dl's own folder or in "
+                             "RYSY_DL_DB_DIR (default ~/.rysy_dl/db).")
     parser.add_argument('--limit', type=int, default=300,
                         help="Number of circuits to score; 0 scores the whole database (default: 300).")
     parser.add_argument('--seed', type=int, default=20260820,

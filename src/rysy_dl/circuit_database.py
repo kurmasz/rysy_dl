@@ -20,8 +20,10 @@ The file's format version is stored in `PRAGMA user_version` (see `FORMAT_VERSIO
 converts files written in older formats.
 """
 
+from collections import namedtuple
 import os
 import pickle   # only for reading graphs written in format version 0, in `upgrade`
+import random
 import sqlite3
 from pathlib import Path
 import sys
@@ -34,7 +36,8 @@ from . import graph_filters
 
 from .graph_analyzers import num_sources_and_gates
 from .circuit_serialization import bytes_to_circuit, circuit_to_bytes, serializable_to_circuit
-from .db import DEFAULT_DB_PATH, resolve_db_path
+from .db import (DEFAULT_DB_PATH, check_not_builtin, db_not_found_message, is_at_name, is_builtin_name,
+                 resolve_db_path)
 from .logging_config import get_logger
 
 if TYPE_CHECKING:
@@ -80,7 +83,7 @@ CREATE TABLE IF NOT EXISTS {TABLE_NAME} (
 """
 
 # Lets the usual question queries read only the matching rows instead of the whole table: for
-# concrete_circuits_n4-8, a 3-input query reads 0.8 MB instead of 28 MB, for 5.6 MB more on disk.
+# builtin_concrete_circuits_n4-8, a 3-input query reads 0.8 MB instead of 28 MB, for 5.6 MB more on disk.
 # It speeds up queries but doesn't change what's stored, so it isn't part of FORMAT_VERSION;
 # `upgrade` adds it to databases created without it.
 INDEX_NAME = f"{TABLE_NAME}_by_size"
@@ -246,26 +249,27 @@ class CircuitDatabase:
         :param db_path: Filesystem path where the sqlite database lives. Must already exist -- use
                          `create_database` to create a new database file. Defaults to
                          `rysy_dl.db.DEFAULT_DB_PATH`, the database packaged with rysy_dl. A string
-                         prefixed with '@' (e.g. ``'@circuit_templates_n3-9.sqlite'``) is resolved against
-                         the `rysy_dl.db` package directory instead.
+                         prefixed with '@' (e.g. ``'@circuit_templates_n3-9.sqlite'``) names a database
+                         in rysy_dl's own folder or the user's database folder (see
+                         `rysy_dl.db.resolve_db_path`).
         :param commit_every: Commit after this many `add` calls since the last commit.
                               Larger values amortize the commit cost over more rows, at the cost of
                               losing more uncommitted work if the process crashes before the next commit.
         :param circuit_factory: Callable used by `get_circuit` to turn a record into a `Circuit`.
                                  Defaults to `default_circuit_factory` (set by the package `__init__.py`).
         :param read_only: Open the database read-only, so `add` raises instead of writing. Defaults to
-                           True when `db_path` is omitted (the packaged database is only meant to be
-                           queried) and False otherwise.
+                           True when `db_path` is omitted or is an '@builtin_' name (the databases
+                           that ship with rysy_dl are only meant to be queried) and False otherwise.
         :raises FileNotFoundError: If `db_path` doesn't exist.
         :raises ValueError: If the database is in an older or newer format (see `upgrade`).
         """
         if read_only is None:
-            read_only = db_path is None
+            read_only = db_path is None or is_builtin_name(db_path)
         if db_path is None:
             db_path = DEFAULT_DB_PATH
-        db_path = resolve_db_path(db_path)
+        given_path, db_path = db_path, resolve_db_path(db_path)
         if not os.path.exists(db_path):
-            raise FileNotFoundError(f"Circuit database not found: {db_path}")
+            raise FileNotFoundError(db_not_found_message(given_path))
         self.db_path = db_path
         self.commit_every = commit_every
         self._circuit_factory = circuit_factory or type(self).default_circuit_factory
@@ -562,14 +566,206 @@ def create(db_path):
     don't pay a separate reconnect for every operation.
 
     :param db_path: Filesystem path where the sqlite database should live. A string prefixed with
-                    '@' (e.g. ``'@circuit_templates_n3-9.sqlite'``) is resolved against the `rysy_dl.db`
-                    package directory instead.
+                    '@' (e.g. ``'@circuit_templates_n3-9.sqlite'``) names a database instead (see
+                    `rysy_dl.db.resolve_db_path`): a new one is created in the user's database
+                    folder, which is created too if need be.
+    :raises ValueError: If `db_path` is an '@builtin_' name, which only the databases that ship
+                        with rysy_dl may have.
     """
-    conn = sqlite3.connect(resolve_db_path(db_path))
+    check_not_builtin(db_path)
+    path = resolve_db_path(db_path)
+    if is_at_name(db_path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    conn = sqlite3.connect(path)
     try:
         _create_schema(conn)
     finally:
         conn.close()
+
+
+# What `select_circuits` returns. num_examined is less than num_matched only when max_circuits was
+# reached before every circuit that matches the column filters had been run through the netlist filters.
+SelectionCounts = namedtuple('SelectionCounts', ['num_matched', 'num_examined', 'num_selected'])
+
+
+def select_circuits(source, dest, netlist_filters=(), *, max_circuits=None, seed=None, **column_filters):
+    """
+    Build a database holding the circuits in `source` that pass the given filters, e.g. a small
+    per-question database to ship with a PrairieLearn question. `source` is not changed.
+
+    Two kinds of filter can be combined; a circuit is copied only if it passes all of them:
+
+    * `column_filters` select on the database's stat columns (`num_inputs`, `num_gates_core`,
+      `depth`, ...), as in `CircuitDatabase.iterate_entries`: a single value for an exact match
+      or a ``(min, max)`` tuple for an inclusive range. The query checks these, so they are cheap.
+    * `netlist_filters` are functions that take a netlist and return True if it is acceptable,
+      such as those in `circuit_filters`. They run on circuits the column filters let through,
+      and must not change the netlist.
+
+    With `max_circuits`, at most that many circuits are copied, chosen uniformly at random from
+    the circuits that pass every filter: the circuits that match the column filters are put in a
+    random order, and the first `max_circuits` of them that pass the netlist filters are copied.
+    The netlist filters stop running once that many pass, so a small sample of a large selection
+    is quick. The same `seed`, source, and filters always choose the same circuits.
+
+    Circuits are added in `source`'s order (also when sampled), so `dest`'s ids are new but its
+    order is the same.
+
+    :param source: Path of the database to read. ``None`` means the database packaged with
+                   rysy_dl; a string prefixed with '@' names a database (see
+                   `rysy_dl.db.resolve_db_path`).
+    :param dest: Path of the database to write. Created if it doesn't exist; if it does, the
+                 selected circuits are added to the ones already there.
+    :param netlist_filters: Functions that each take a netlist and return a bool.
+    :param max_circuits: The most circuits to add to `dest`, or ``None`` for every one that passes.
+    :param seed: Seed for the random choice when `max_circuits` is given. ``None`` uses a different
+                 choice each time.
+    :param column_filters: Requirements on the stat columns; see `stat_filter_where`.
+    :returns: A `SelectionCounts`: how many circuits in `source` passed the column filters
+              (num_matched), how many of those were run through the netlist filters
+              (num_examined), and how many passed them and were added to `dest` (num_selected).
+    :raises FileNotFoundError: If `source` doesn't exist.
+    :raises ValueError: If `source` and `dest` are the same file, `dest` is an '@builtin_' name,
+                        a keyword isn't a stat column, `max_circuits` is less than 1, or `seed`
+                        is given without `max_circuits`.
+    """
+    if max_circuits is not None and max_circuits < 1:
+        raise ValueError(f"max_circuits must be at least 1, not {max_circuits!r}")
+    if seed is not None and max_circuits is None:
+        raise ValueError("seed is only used with max_circuits")
+    check_not_builtin(dest)
+    source_path = resolve_db_path(DEFAULT_DB_PATH if source is None else source)
+    dest_path = resolve_db_path(dest)
+    if not os.path.exists(source_path):
+        raise FileNotFoundError(db_not_found_message(DEFAULT_DB_PATH if source is None else source))
+    if os.path.exists(dest_path) and os.path.samefile(source_path, dest_path):
+        raise ValueError(f"source and dest are the same database: {dest_path}")
+    # Check the column names before creating dest, so a typo doesn't leave an empty file behind.
+    where, params = stat_filter_where(**column_filters)
+    netlist_filters = tuple(netlist_filters)
+
+    create(dest_path)
+    with CircuitDatabase(source_path, read_only=True) as source_db, CircuitDatabase(dest_path) as dest_db:
+        if max_circuits is None:
+            # Stream: every matching circuit is examined, and added as soon as it passes.
+            num_examined = num_selected = 0
+            for entry in source_db.iterate(where, params):
+                num_examined += 1
+                if all(f(entry['netlist']) for f in netlist_filters):
+                    dest_db.add(entry['netlist'])
+                    num_selected += 1
+            num_matched = num_examined
+        else:
+            # Shuffle just the ids (cheap even for a large selection), then load circuits in that
+            # order until enough pass. Taking the first passing circuits of a uniformly random
+            # order is a uniformly random sample of the passing circuits.
+            sql = f"SELECT id FROM {TABLE_NAME}" + (f" WHERE {where}" if where else "") + " ORDER BY id"
+            ids = [row[0] for row in source_db._open_conn().execute(sql, params)]
+            random.Random(seed).shuffle(ids)
+            num_matched, num_examined, chosen = len(ids), 0, []
+            for circuit_id in ids:
+                if len(chosen) == max_circuits:
+                    break
+                num_examined += 1
+                entry = source_db.get_entry(circuit_id)
+                if all(f(entry['netlist']) for f in netlist_filters):
+                    chosen.append(entry)
+            for entry in sorted(chosen, key=lambda e: e['id']):
+                dest_db.add(entry['netlist'])
+            num_selected = len(chosen)
+    logger.info("selected %d of %d matching circuits (%d examined) from %s into %s",
+                num_selected, num_matched, num_examined, source_path, dest_path)
+    return SelectionCounts(num_matched, num_examined, num_selected)
+
+
+def build_question_db(script_file, name, netlist_filters=(), *, max_circuits=None, min_circuits=None,
+                      seed=0, source=None, **column_filters):
+    """
+    Build the circuit database `<name>.sqlite` for a PrairieLearn question, in the directory that
+    holds `script_file`. Meant for a script kept next to the question's server.py, run once before
+    committing the databases it writes, with one call per database:
+
+        build_question_db(__file__, 'g3', [balanced_gate_mix], num_inputs=3, num_gates_core=3,
+                          max_circuits=150, min_circuits=50)
+
+    The circuits are chosen as in `select_circuits`, with the same `netlist_filters`,
+    `max_circuits`, `source`, and `column_filters`, but each call builds the database from scratch:
+    an existing `<name>.sqlite` is replaced, not added to. With `max_circuits`, `seed` defaults to
+    0, so running the script again builds the same database.
+
+    If the build fails, including when fewer than `min_circuits` circuits pass the filters, there
+    is no `<name>.sqlite` afterward (an older one is removed too), so a question can't go on using
+    a database that no longer matches its script. The one exception is a `name` that would replace
+    `source`: that raises before anything is touched.
+
+    Prints a one-line summary.
+
+    :param script_file: Path of the calling script (pass ``__file__``); the database is written to
+                        its directory. A directory may be given instead.
+    :param name: The database's name: it is written to `<name>.sqlite` (a name that already ends in
+                 '.sqlite' is used as is). A plain file name, without directories.
+    :param netlist_filters: Functions that each take a netlist and return a bool; see `select_circuits`.
+    :param max_circuits: The most circuits to put in the database, chosen at random from those that
+                         pass every filter, or ``None`` for every one that passes.
+    :param min_circuits: The fewest circuits the database may hold, or ``None`` for no minimum.
+    :param seed: Seed for the random choice when `max_circuits` is given; ignored otherwise.
+    :param source: The database to choose circuits from; ``None`` means the database packaged with
+                   rysy_dl. See `select_circuits`.
+    :param column_filters: Requirements on the stat columns, e.g. ``num_inputs=3`` or
+                           ``depth=(2, 4)``; see `stat_filter_where`.
+    :returns: The `SelectionCounts` from `select_circuits`.
+    :raises ValueError: If `name` isn't a plain file name or would replace `source`, if
+                        `min_circuits` is more than `max_circuits`, if fewer than `min_circuits`
+                        circuits pass the filters, or for any reason `select_circuits` raises one.
+    :raises FileNotFoundError: If `source` doesn't exist.
+    """
+    if not name or '/' in name or os.sep in name or (os.altsep and os.altsep in name):
+        raise ValueError(f"name must be a plain file name, without directories, not {name!r}")
+    directory = script_file if os.path.isdir(script_file) else os.path.dirname(os.path.abspath(script_file))
+    file_name = name if name.endswith('.sqlite') else name + '.sqlite'
+    dest_path = os.path.join(directory, file_name)
+    source_path = resolve_db_path(DEFAULT_DB_PATH if source is None else source)
+    if os.path.exists(dest_path) and os.path.exists(source_path) and os.path.samefile(source_path, dest_path):
+        raise ValueError(f"{file_name} would replace the source database: {dest_path}")
+
+    # Build into a separate file and move it into place only once it is complete, so a run that
+    # stops partway (an error, Ctrl-C) never leaves a partial database under the real name.
+    partial_path = dest_path + '.partial'
+    _remove_if_exists(partial_path)
+    try:
+        if min_circuits is not None and max_circuits is not None and min_circuits > max_circuits:
+            raise ValueError(f"min_circuits ({min_circuits}) is more than max_circuits ({max_circuits})")
+        counts = select_circuits(source, partial_path, netlist_filters, max_circuits=max_circuits,
+                                 seed=None if max_circuits is None else seed, **column_filters)
+        if min_circuits is not None and counts.num_selected < min_circuits:
+            raise ValueError(
+                f"only {_circuits(counts.num_selected)} pass the filters for {file_name} "
+                f"({counts.num_matched} match the column filters), fewer than min_circuits "
+                f"({min_circuits}); {file_name} was not built")
+        os.replace(partial_path, dest_path)
+    except BaseException:
+        _remove_if_exists(partial_path)
+        _remove_if_exists(dest_path)
+        raise
+
+    if max_circuits is not None and counts.num_selected == max_circuits:
+        detail = f"a random sample; {counts.num_matched} match the column filters"
+    else:
+        detail = "every one that passes the filters"
+    print(f"Built {file_name}: {_circuits(counts.num_selected)} ({detail})")
+    return counts
+
+
+def _circuits(count):
+    """'1 circuit', '2 circuits', ..."""
+    return f"{count} circuit" + ("" if count == 1 else "s")
+
+
+def _remove_if_exists(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
 
 
 def upgrade(db_path):
@@ -586,8 +782,8 @@ def upgrade(db_path):
     The upgrade runs in a single transaction, so a failure leaves the file unchanged, and it
     compacts the file afterwards. Upgrading a database that is already current does nothing.
 
-    :param db_path: Path to the sqlite database. A string prefixed with '@' is resolved against
-                    the `rysy_dl.db` package directory.
+    :param db_path: Path to the sqlite database. A string prefixed with '@' names a database (see
+                    `rysy_dl.db.resolve_db_path`).
     :returns: A list of short descriptions of the changes made; empty if the database was already
               current.
     :raises FileNotFoundError: If `db_path` doesn't exist.
@@ -595,9 +791,9 @@ def upgrade(db_path):
                         newer than this code knows.
     :raises RuntimeError: If another program has the database open.
     """
-    db_path = resolve_db_path(db_path)
+    given_path, db_path = db_path, resolve_db_path(db_path)
     if not os.path.exists(db_path):
-        raise FileNotFoundError(f"Circuit database not found: {db_path}")
+        raise FileNotFoundError(db_not_found_message(given_path))
 
     conn = sqlite3.connect(db_path, isolation_level=None)   # transactions managed explicitly below
     try:
@@ -653,7 +849,7 @@ def upgrade(db_path):
             raise
         if rewrite_rows:
             # Rewriting every row leaves pages partly empty (filling in num_gates_core alone made
-            # concrete_circuits_n4-8 about 12% larger, and shorter graph blobs leave even more gaps).
+            # builtin_concrete_circuits_n4-8 about 12% larger, and shorter graph blobs leave even more gaps).
             # VACUUM repacks the file.
             conn.execute("VACUUM")
         return changes

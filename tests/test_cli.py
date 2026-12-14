@@ -862,3 +862,219 @@ def test_importing_the_cli_does_not_start_a_gui():
             "print('rysy_dl.circuit_generator_display' in sys.modules, bool(plt and plt.get_fignums()))")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.split() == ['False', 'False']
+
+
+# ── select-circuits ──────────────────────────────────────────────────────────
+
+def _make_and_tree_db(path, input_counts):
+    """Write a database at `path` holding one AND tree (every source into one AND gate) per entry
+    of `input_counts`, in that order."""
+    import networkx as nx
+    from rysy_dl import circuit_database
+
+    circuit_database.create(str(path))
+    with circuit_database.CircuitDatabase(str(path)) as db:
+        for num_inputs in input_counts:
+            graph = nx.DiGraph()
+            graph.add_nodes_from(range(num_inputs), gate='src')
+            graph.add_node(num_inputs, gate='AND')
+            graph.add_edges_from((source, num_inputs) for source in range(num_inputs))
+            db.add(graph)
+
+
+def _input_counts(path):
+    from rysy_dl import circuit_database
+    with circuit_database.CircuitDatabase(str(path), read_only=True) as db:
+        return [entry['num_inputs'] for entry in db.iterate()]
+
+
+def select_args(db_name, **overrides):
+    """A Namespace as argparse builds for select-circuits with only db_name given, plus `overrides`."""
+    args = argparse.Namespace(db_name=str(db_name), source=None, netlist_filter=None, if_exists=None,
+                              max_circuits=None, seed=None,
+                              **{name: None for name in cli.VIEW_CIRCUITS_FILTERS})
+    for name, value in overrides.items():
+        setattr(args, name, value)
+    return args
+
+
+def test_netlist_filters_are_the_public_functions_of_circuit_filters():
+    from rysy_dl import circuit_filters
+    assert cli.NETLIST_FILTERS['balanced_gate_mix'] is circuit_filters.balanced_gate_mix
+    assert 'no_redundant_gate_inputs' in cli.NETLIST_FILTERS
+    assert 'Counter' not in cli.NETLIST_FILTERS             # imported, not defined there
+    assert '_subexpression_truth_tables' not in cli.NETLIST_FILTERS
+
+
+def test_select_circuits_parses_options(monkeypatch):
+    received = []
+    monkeypatch.setattr(cli, 'cmd_select_circuits', received.append)
+    monkeypatch.setattr(sys, 'argv', ['rysy_dl', 'select-circuits', 'q.sqlite', '--source', '@big.sqlite',
+                                      '--num-inputs', '3', '--num-gates-core', '3-4',
+                                      '--netlist-filter', 'balanced_gate_mix',
+                                      '--netlist-filter', 'balanced-truth-table',
+                                      '--if-exists', 'overwrite'])
+
+    cli.main()
+
+    args = received[0]
+    assert args.db_name == 'q.sqlite'
+    assert args.source == '@big.sqlite'
+    assert args.num_inputs == 3
+    assert args.num_gates_core == (3, 4)
+    assert args.netlist_filter == ['balanced_gate_mix', 'balanced_truth_table']
+    assert args.if_exists == 'overwrite'
+
+
+def test_select_circuits_rejects_unknown_netlist_filter(monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'argv', ['rysy_dl', 'select-circuits', 'q.sqlite', '--netlist-filter', 'bogus'])
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main()
+
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "unknown netlist filter 'bogus'" in err
+    assert 'balanced_gate_mix' in err
+
+
+def test_cmd_select_circuits_writes_matching_circuits(tmp_path, monkeypatch, capsys):
+    source, dest = tmp_path / "big.sqlite", tmp_path / "q.sqlite"
+    _make_and_tree_db(source, [2, 3, 4, 3])
+    # Stand-in for a circuit_filters function: keep only the second 3-input circuit.
+    calls = []
+    monkeypatch.setitem(cli.NETLIST_FILTERS, 'second_only', lambda n: calls.append(n) or len(calls) == 2)
+
+    cli.cmd_select_circuits(select_args(dest, source=str(source), num_inputs=3, netlist_filter=['second_only']))
+
+    assert _input_counts(dest) == [3]
+    assert len(calls) == 2
+    out = capsys.readouterr().out
+    assert "Added 1 circuits" in out
+    assert "2 circuits in" in out and "match the column filters" in out
+    assert "1 of them passed every netlist filter" in out
+    assert "seed" not in out
+    assert _input_counts(source) == [2, 3, 4, 3]
+
+
+def test_cmd_select_circuits_overwrite_replaces_existing_db(tmp_path):
+    source, dest = tmp_path / "big.sqlite", tmp_path / "q.sqlite"
+    _make_and_tree_db(source, [2, 3, 4])
+    _make_and_tree_db(dest, [5])
+
+    cli.cmd_select_circuits(select_args(dest, source=str(source), num_inputs=(3, 4), if_exists='overwrite'))
+
+    assert _input_counts(dest) == [3, 4]
+
+
+def test_cmd_select_circuits_insert_keeps_existing_circuits(tmp_path):
+    source, dest = tmp_path / "big.sqlite", tmp_path / "q.sqlite"
+    _make_and_tree_db(source, [2, 3, 4])
+    _make_and_tree_db(dest, [5])
+
+    cli.cmd_select_circuits(select_args(dest, source=str(source), num_inputs=2, if_exists='insert'))
+
+    assert _input_counts(dest) == [5, 2]
+
+
+def test_cmd_select_circuits_never_overwrites_its_source(tmp_path, capsys):
+    source = tmp_path / "big.sqlite"
+    _make_and_tree_db(source, [2, 3, 4])
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.cmd_select_circuits(select_args(source, source=str(source), if_exists='overwrite'))
+
+    assert exc_info.value.code == 1
+    assert "is the source database" in capsys.readouterr().err
+    assert _input_counts(source) == [2, 3, 4]
+
+
+def test_cmd_select_circuits_missing_source_exits_without_creating_dest(tmp_path, capsys):
+    dest = tmp_path / "q.sqlite"
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.cmd_select_circuits(select_args(dest, source=str(tmp_path / "missing.sqlite")))
+
+    assert exc_info.value.code == 1
+    assert "not found" in capsys.readouterr().err
+    assert not dest.exists()
+
+
+def test_cmd_select_circuits_warns_when_nothing_passes(tmp_path, capsys):
+    source, dest = tmp_path / "big.sqlite", tmp_path / "q.sqlite"
+    _make_and_tree_db(source, [2, 3])
+
+    cli.cmd_select_circuits(select_args(dest, source=str(source), num_inputs=9))
+
+    assert _input_counts(dest) == []
+    assert "no circuits passed the filters" in capsys.readouterr().err
+
+
+def test_select_circuits_parses_sampling_options(monkeypatch):
+    received = []
+    monkeypatch.setattr(cli, 'cmd_select_circuits', received.append)
+    monkeypatch.setattr(sys, 'argv', ['rysy_dl', 'select-circuits', 'q.sqlite', '--max-circuits', '5', '--seed', '7'])
+
+    cli.main()
+
+    assert received[0].max_circuits == 5
+    assert received[0].seed == 7
+
+
+@pytest.mark.parametrize("value", ['0', '-3', 'many'])
+def test_select_circuits_rejects_bad_max_circuits(monkeypatch, capsys, value):
+    monkeypatch.setattr(sys, 'argv', ['rysy_dl', 'select-circuits', 'q.sqlite', '--max-circuits', value])
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main()
+
+    assert exc_info.value.code == 2
+    assert '--max-circuits' in capsys.readouterr().err
+
+
+def test_cmd_select_circuits_seed_needs_max_circuits(tmp_path, capsys):
+    source, dest = tmp_path / "big.sqlite", tmp_path / "q.sqlite"
+    _make_and_tree_db(source, [2, 3])
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.cmd_select_circuits(select_args(dest, source=str(source), seed=4))
+
+    assert exc_info.value.code == 1
+    assert "--seed is only used with --max-circuits" in capsys.readouterr().err
+    assert not dest.exists()
+
+
+def test_cmd_select_circuits_reports_the_seed_it_chose(tmp_path, capsys):
+    source = tmp_path / "big.sqlite"
+    _make_and_tree_db(source, range(2, 22))
+
+    cli.cmd_select_circuits(select_args(tmp_path / "a.sqlite", source=str(source), max_circuits=4))
+    out = capsys.readouterr().out
+    seed = int(out.split("--seed ")[1].split()[0])
+    cli.cmd_select_circuits(select_args(tmp_path / "b.sqlite", source=str(source), max_circuits=4, seed=seed))
+
+    assert "Added 4 circuits" in out
+    assert _input_counts(tmp_path / "b.sqlite") == _input_counts(tmp_path / "a.sqlite")
+
+
+def test_cmd_select_circuits_says_when_it_stopped_early(tmp_path, capsys):
+    source, dest = tmp_path / "big.sqlite", tmp_path / "q.sqlite"
+    _make_and_tree_db(source, range(2, 22))
+
+    cli.cmd_select_circuits(select_args(dest, source=str(source), max_circuits=3, seed=1))
+
+    out = capsys.readouterr().out
+    assert "20 circuits in" in out
+    assert "3 of 3 examined in random order passed every netlist filter" in out
+    assert "stopped at --max-circuits 3" in out
+    assert "--seed 1 " in out
+
+
+def test_cmd_select_circuits_warns_when_fewer_than_max_circuits_pass(tmp_path, capsys):
+    source, dest = tmp_path / "big.sqlite", tmp_path / "q.sqlite"
+    _make_and_tree_db(source, [2, 3, 4])
+
+    cli.cmd_select_circuits(select_args(dest, source=str(source), max_circuits=10, seed=0))
+
+    assert _input_counts(dest) == [2, 3, 4]
+    assert "only 3 circuits passed the filters, fewer than --max-circuits 10" in capsys.readouterr().err

@@ -1,42 +1,81 @@
-# Rysy_dl
+# rysy_dl
 
-This Python library supports the creation and use of combinational circuits used for "ask-me-another" exercises.[^ask-me-another] It includes:
+This Python library supports the creation, storage, curation, selection, customization, and display of combinational circuits used for computer organization exercises. We designed `rysy_dl` specifically for use with PrairieLearn, but we expect it to be helpful in any situation where instructors need to generate a variety of exercises quickly (e.g., "ask-me-another" exercises.[^ask-me-another], or generating multiple versions of a paper-and-pencil quiz). 
+
+The library includes:
 
 * A command-line tool for generating a database of circuits
-* filters to select circuits with desired properties
-* functions to generate a circuit's diagram, Boolean expression and/or truth table
+* Filters to select circuits with desired properties
+* Functions to generate a circuit's diagram, Boolean expression, and/or truth table
+* Functions to modify circuits
 
-It is difficult to randomly generate circuits that are suitable for practice problems. Simple generation 
-techniques tend to over-sample certain underlying structures. Such techniques also tend to produce "dumb"
-circuits (e.g., a circuit with an AND gate that has both `X` and `X'` as inputs). 
+## Motivation and High-Level Approach
+
+It is difficult to randomly generate circuits that are suitable for combinational circuit problems. At a high level there are two main approaches, each with its own shortcomings. 
+  1. Simple generation techniques tend to (a) over-sample certain underlying structures and (b) produce "dumb" circuits (e.g., a circuit with an AND gate that has both `X` and `X'` as inputs). One way to avoid these limitations is to 
+  2. enumerate all possible circuit and remove the undesirable ones. This enumeration approach, however, is time- and space-consuming for small circuits (up to about 5 gates), and intractable for circuits with as few as six gates. 
+
+`rysy_dl` balances the two approaches. The circuit generator enumerates enough circuits to produce a sufficiently large library with a reasonable distribution, and can do so in a few hours on a personal device while requiring the storage of at most a few gigabytes of data. (We then sample this 
+resulting database in order to limit the amount of the circuit data is checked into a PrarieLearn courses's git repository to a few MB per question.)
 
 Instead of trying to randomly generate desirable circuits, our approach is to conceptually enumerate all 
 possible circuits, then filter 
 out the ones that are not desirable. Defining the filters that identify 
-undesirable circuits is much easier than finding algorithms that randomly generate desirable ones. Enumerating all the circuits ensures that each underlying structure is represented proportionally.
+undesirable circuits is much more straightforward than finding algorithms that randomly generate desirable circuits. Enumerating all the circuits ensures that each underlying structure is represented proportionally.
 
-Of course, the number of possible circuits is so large that it is not tractable to enumerate all of them
-(at least for more than 3 or 4 inputs and gates). Therefore, our generation does not actually generate every 
-possible circuit, but instead applies filters at several levels to prune entire groups of potential circuits that 
-we can determine won't be useful. Running the circuit generator produces 
-a large, but manageable database of circuits that can then be queried by question generators for circuits
+Of course, it is not tractable to enumerate all possible circuits
+(at least for more than 3 or 4 inputs and gates). Therefore, `rysy_dl`'s generator does not actually generate every possible circuit, but instead applies filters at several levels to prune entire groups of potential circuits that are highly unlikely to be desirable for exercises. Running the circuit generator produces 
+a large but manageable database of circuits that can then be queried  for circuits
 that have the specific properties needed for a given question.  
 
-We designed `rysy_dl` to support both offline and online question generation.
+`rysy_dl` supports both offline and online question generation.
 
-Offline question generation would be, for example, preparing pencil-and-paper exams.  Instructors can write code 
-that (a) randomly chooses a circuit from the database that passes a set of filters, then insert (b) the 
-chosen circuit into a `.tex` document (or similar document platform).
+_Offline_ question generation means generating questions ahead of time --- for example, preparing a pencil-and-paper exams. Offline generation algorithms typically run on personal machines, or in other environments where there are not tight time and space limits. In such environments instructors can maintain a somewhat large (100s of MB) database and generate questions by randomly choosing a circuit from the database that passes a set of filters. Because this process is run offline, it is reasonable to randomly select circuits from the database until one that meets the criteria
+set for the problem being generated.
 
-Online question generation is when an online assessment platform, such as PrairieLearn, runs code 
-to generate questions on the fly when students begin an assessment. The challenge in this case is to make sure that (a) the database 
+_Online_ question generation is when an online assessment platform, such as PrairieLearn, runs code 
+to generate questions on the fly when a student begins an assessment. The challenge in this case is to make sure that (a) the database 
 is small enough to be acceptable to the assessment platform [^db-and-pl], and 
-(b) the percentage of circuits that pass the filters is large enough that selecting an acceptable circuit can be done quickly.
+(b) the percentage of circuits that pass the filters is large enough that selecting an acceptable circuit can be done quickly (e.g., does not require too many repeated draws).
 
-We address these online generation limitations by running the filters off-line to produce a fixed library of circuits for each question.
-Each entry in the database is about 100 bytes, so a library of 10,000 circuits is only about 1MB. Storing 1MB for each of a dozen or so questions matches the expected course behavior much better than including a single multi-GB database file. In addition, these pre-generated, per-question databases contain only desirable circuits, so there is no need for further filtering and only minimal need for additional  processing.
+`rysy_dl` address these online generation challenges by running the filters offline to produce a fixed database of circuits for each question.
+Each entry in the database is about 100 bytes, so a database of 10,000 circuits is only about 1MB. Storing 1MB for each of a dozen or so questions meets PrairieLearn's expected resource usage whereas uploading a single multi-GB database does not. In addition, these pre-generated, per-question databases contain only desirable circuits, so there is no need for further filtering at run time and only minimal need for additional  processing.
 
-STOP HERE
+## High-Level Workflow
+
+Regardless of your specific use case, begin by 
+
+  1. Installing `rysy_dl`,
+  2. Installing [`nauty`](https://pallini.di.uniroma1.it/) (needed by the circuit generator)
+  2. Running `circuit-generator` to generate a large, local database of circuits
+
+If you are preparing a set of questions offline:
+
+   1. Write python code that calls `get_random_circuit` with the desired set of filters
+   2. Insert the resulting circuit into the problem
+
+If you are preparing a PrairieLearn question (or other online question on a platform that won't be happy with a large db file)
+
+   1. Write python code that calls `build_question_db` with the desired set of filters
+   2. Place the resulting small question-specific database in the question's data folder
+   3. Prepare the question, and have `server.py` call `get_random_circuit` on the question-specific db
+
+
+## Database Locations and Names
+
+The pypi package comes with a small (5.1MB) database of circuits that new / potential users can use
+to try out `rysy_dl`. Access this database using the name `@builtin_circuit_templates_n3-8.sqlite`. 
+
+To avoid the hard-coding of local database names (which can complicate the sharing of questions), 
+`rysy_dl` will look in the directory specified by the `RYSY_DL_DB_DIR` environment variable for 
+databases whose names begin with `@`. If `RYSY_DL_DB_DIR` is not set, the library will look in `$HOME/.rysy_dl/db`.
+
+`rysy_dl` first looks in the package's own `db` directory for files beginning with `@`. However, every builtin
+database will begin with `builtin_`. Furthermore, `rysy_dl` will raise an error if a user attempts to create
+a database whose name begins with `@builtin_`.
+
+
+# STOP HERE
 
 
 
@@ -127,6 +166,7 @@ to the build directory (e.g., `export NAUTY=$HOME/nauty2_9_3`), pass `--nauty-di
 
 PrairieLearn Questions use `rysy_dl` from their `server.py`. PrairieLearn puts the course's `serverFilesCourse` directory on
 the Python path, so installing `rysy_dl` into `serverFilesCourse` makes the library available to all questions in the course.
+A question can also ship its own small database of circuits chosen for it; see [docs/questions.md](docs/questions.md).
 
 PrairieLearn's Python environment already includes `rysy_dl`'s runtime dependencies (`networkx`, `matplotlib`,
 `schemdraw`, and `Pillow`), so only `rysy_dl` itself must be installed (`--no-deps`). (`cairosvg` is used only by a

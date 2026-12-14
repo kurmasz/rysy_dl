@@ -42,10 +42,12 @@ rysy_dl = "rysy_dl.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-# Only the default database (concrete_circuits_n4-8, ~34MB) and the small and-only templates
+# Only the default database (builtin_concrete_circuits_n4-8, ~34MB) and the small and-only templates
 # ship in the wheel; larger databases placed in db/ are for local use and would exceed PyPI's
 # file-size limit.
-"rysy_dl.db" = ["concrete_circuits_n4-8.sqlite", "circuit_templates_n3-8.sqlite"]
+# The recipes (generate-circuits config files) for these and the larger standard databases ship
+# too, so `rysy_dl generate-dbs` can build the larger ones locally.
+"rysy_dl.db" = ["builtin_concrete_circuits_n4-8.sqlite", "builtin_circuit_templates_n3-8.sqlite", "recipes/*.cfg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

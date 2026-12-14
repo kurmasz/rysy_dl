@@ -10,12 +10,16 @@ import argparse
 import logging
 import os
 import pickle
+import random
 import sys
 from . import circuit_database
+from . import circuit_filters
 from .circuit_generator import DEFAULT_ALL_GATE_ASSIGNMENT_FILTERS, generate_circuits_in_ranges, plan_dag_sizes
 from .circuit_filters import no_redundant_gate_inputs
 from .circuit_analyzer import circuit_to_expression
 from .circuit_layout import layout_circuit
+from . import db as db_names
+from .db import DEFAULT_DB_PATH, check_not_builtin, db_not_found_message, resolve_db_path
 from .logging_config import PROGRESS
 from rysy_dl import circuit_generator
 
@@ -269,30 +273,44 @@ def cmd_generate_circuits(args):
         _run_generate(db=None, dry_run=True, **run_options)
         return
 
-    if os.path.exists(args.db_name):
-        if args.if_exists == 'insert':
+    _prepare_output_db(args.db_name, args.if_exists)
+    with circuit_database.CircuitDatabase(args.db_name) as db:
+        _run_generate(db=db, **run_options)
+
+
+def _prepare_output_db(db_name, if_exists):
+    """
+    Make sure the database a command writes to exists and has the schema. If it already exists,
+    `if_exists` says what to do: 'insert' (keep its circuits and add to them) or 'overwrite'
+    (start again from an empty database). If `if_exists` is None, ask the user, who may also quit.
+    `db_name` may be an '@' name (see `rysy_dl.db.resolve_db_path`), but not an '@builtin_' one.
+    """
+    try:
+        check_not_builtin(db_name)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+    if os.path.exists(resolve_db_path(db_name)):
+        if if_exists == 'insert':
             answer = 'i'
-        elif args.if_exists == 'overwrite':
+        elif if_exists == 'overwrite':
             answer = 'o'
         else:
             answer = None
             while answer not in ('i', 'o', 'q'):
                 answer = input(
-                    f"Database '{args.db_name}' already exists. "
+                    f"Database '{db_name}' already exists. "
                     f"(I)nsert into it, (O)verwrite it, or (Q)uit? "
                 ).strip().lower()[:1]
             if answer == 'q':
                 print("Quitting: database already exists and user chose not to proceed.")
-                # Exit non-zero so scripts that run several generate-circuits commands can stop.
+                # Exit non-zero so scripts that run several commands can stop.
                 sys.exit(1)
         if answer == 'o':
-            os.remove(args.db_name)
-            circuit_database.create(args.db_name)
+            os.remove(resolve_db_path(db_name))
+            circuit_database.create(db_name)
     else:
-        circuit_database.create(args.db_name)
-
-    with circuit_database.CircuitDatabase(args.db_name) as db:
-        _run_generate(db=db, **run_options)
+        circuit_database.create(db_name)
 
 
 def _run_generate(**options):
@@ -320,8 +338,8 @@ def cmd_layout(args):
     diagram.draw()
 
 
-# view-circuits options that restrict which circuits are shown: one per keyword of
-# CircuitDatabase.get_random_entry / iterate_entries, mapped to its --help description.
+# view-circuits and select-circuits options that restrict which circuits are used: one per
+# keyword of CircuitDatabase.get_random_entry / iterate_entries, mapped to its --help description.
 VIEW_CIRCUITS_FILTERS = {
     'num_gates_core': 'number of gates, not counting NOT gates',
     'num_gates_total': 'number of gates, including NOT gates',
@@ -385,6 +403,164 @@ def cmd_view_circuits(args):
         sys.exit(1)
 
 
+# What select-circuits --netlist-filter can name: every public function defined in
+# circuit_filters (each takes a netlist and returns True if it is acceptable), by name.
+NETLIST_FILTERS = {
+    name: value for name, value in vars(circuit_filters).items()
+    if callable(value) and not name.startswith('_')
+    and getattr(value, '__module__', None) == circuit_filters.__name__
+}
+
+
+def _netlist_filter(text):
+    """argparse type for --netlist-filter: the name of a function in NETLIST_FILTERS ('-' may stand for '_')."""
+    name = text.replace('-', '_')
+    if name not in NETLIST_FILTERS:
+        raise argparse.ArgumentTypeError(
+            f"unknown netlist filter {text!r} (choose from {', '.join(sorted(NETLIST_FILTERS))})")
+    return name
+
+
+def _positive_int(text):
+    """argparse type for an integer that must be at least 1."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected an integer, got {text!r}")
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
+def cmd_select_circuits(args):
+    column_filters = {name: getattr(args, name) for name in VIEW_CIRCUITS_FILTERS}
+    netlist_filters = [NETLIST_FILTERS[name] for name in args.netlist_filter or ()]
+    source = DEFAULT_DB_PATH if args.source is None else resolve_db_path(args.source)
+
+    if args.seed is not None and args.max_circuits is None:
+        print("Error: --seed is only used with --max-circuits", file=sys.stderr)
+        sys.exit(1)
+    # Check before prompting about db_name: overwriting it must never delete the source.
+    if not os.path.exists(source):
+        print(f"Error: {db_not_found_message(args.source or source)}", file=sys.stderr)
+        sys.exit(1)
+    dest = resolve_db_path(args.db_name)
+    if os.path.exists(dest) and os.path.samefile(source, dest):
+        print(f"Error: '{args.db_name}' is the source database; choose a different output database",
+              file=sys.stderr)
+        sys.exit(1)
+
+    seed = args.seed
+    if args.max_circuits is not None and seed is None:
+        # Choose the seed here rather than leaving it to chance, so it can be reported: running
+        # again with --seed gives the same circuits.
+        seed = random.randrange(2 ** 31)
+
+    _prepare_output_db(args.db_name, args.if_exists)
+    try:
+        counts = circuit_database.select_circuits(
+            source, args.db_name, netlist_filters, max_circuits=args.max_circuits, seed=seed,
+            **column_filters)
+    except (FileNotFoundError, ValueError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"Added {counts.num_selected} circuits to '{args.db_name}'")
+    print(f"  {counts.num_matched} circuits in '{source}' match the column filters")
+    if counts.num_examined < counts.num_matched:
+        print(f"  {counts.num_selected} of {counts.num_examined} examined in random order passed every "
+              f"netlist filter (stopped at --max-circuits {args.max_circuits})")
+    else:
+        print(f"  {counts.num_selected} of them passed every netlist filter")
+    if args.max_circuits is not None:
+        print(f"  seed: {seed} (run with --seed {seed} to choose the same circuits again)")
+
+    if counts.num_selected == 0:
+        print("Warning: no circuits passed the filters", file=sys.stderr)
+    elif args.max_circuits is not None and counts.num_selected < args.max_circuits:
+        print(f"Warning: only {counts.num_selected} circuits passed the filters, fewer than "
+              f"--max-circuits {args.max_circuits}", file=sys.stderr)
+
+
+def cmd_generate_dbs(args):
+    if args.list:
+        _list_recipes()
+        return
+    if args.show is not None:
+        try:
+            print(db_names.find_recipe(args.show).read_text(), end='')
+        except db_names.RecipeError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+        return
+    if not args.names:
+        print("Error: name the databases to build (see --list for the recipes)", file=sys.stderr)
+        sys.exit(1)
+
+    # Check every name before building any, so a typo in the last name doesn't stop a long run late.
+    recipes = []
+    for text in args.names:
+        name = db_names.recipe_name(text)
+        try:
+            recipe = db_names.find_recipe(name)
+        except db_names.RecipeError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+        if name.startswith(db_names.BUILTIN_PREFIX):
+            print(f"Error: {name} ships with rysy_dl, so it isn't built here. (In a source checkout, "
+                  f"scripts/generate_builtin_dbs.sh rebuilds it.)", file=sys.stderr)
+            sys.exit(1)
+        recipes.append((name, recipe))
+
+    for name, recipe in recipes:
+        db_name = f"@{name}.sqlite"
+        print(f"Building {resolve_db_path(db_name)} from {recipe}")
+        gc_argv = ['generate-circuits', '--config', str(recipe), '--workers', str(args.workers), db_name]
+        if args.if_exists is not None:
+            gc_argv += ['--if-exists', args.if_exists]
+        if args.nauty_dir is not None:
+            gc_argv += ['--nauty-dir', args.nauty_dir]
+        gc_args = build_parser().parse_args(gc_argv)
+        gc_args.func(gc_args)
+
+
+def _recipe_summary(path):
+    """A recipe's first comment line, which describes the database it builds."""
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line.startswith('#'):
+            return line.lstrip('#').strip()
+        if line:
+            break
+    return ''
+
+
+def _list_recipes():
+    def show(name, path, problem=None):
+        db_path = resolve_db_path(f"@{name}.sqlite")
+        status = f"built: {db_path}" if os.path.exists(db_path) else "not built yet"
+        print(f"  {name}\n      {_recipe_summary(path)}")
+        print(f"      {problem if problem else status}")
+
+    standard = db_names.standard_recipes()
+    shipped = {name: path for name, path in standard.items() if name.startswith(db_names.BUILTIN_PREFIX)}
+    print(f"Standard databases (recipes in {db_names.RECIPE_DIR}):")
+    for name, path in standard.items():
+        if name not in shipped:
+            show(name, path)
+    user = db_names.user_recipes()
+    print(f"Your databases (recipes in {db_names.user_db_dir()}):")
+    if not user:
+        print("  (none)")
+    for name, path in user.items():
+        problem = db_names.recipe_problem(name)
+        show(name, path, problem and f"can't be used: {problem}. Rename it.")
+    print("Databases that ship with rysy_dl (recipes shown for reference; not built here):")
+    for name, path in shipped.items():
+        print(f"  {name}\n      {_recipe_summary(path)}")
+    print("Build one with: rysy_dl generate-dbs NAME. See a recipe with: rysy_dl generate-dbs --show NAME")
+
+
 def cmd_upgrade_db(args):
     failed = False
     for db_name in args.db_names:
@@ -402,7 +578,8 @@ def cmd_upgrade_db(args):
         sys.exit(1)
 
 
-def main():
+def build_parser():
+    """The argument parser for every rysy_dl command."""
     parser = argparse.ArgumentParser()
     parser.add_argument(
         '--log-level',
@@ -415,7 +592,8 @@ def main():
 
     gc_parser = subparsers.add_parser('generate-circuits', help='Exhaustively generate combinatorial circuits')
     gc_parser.add_argument('db_name', type=str, nargs='?', default=None,
-                            help='Path to the sqlite database where generated circuits are recorded. '
+                            help='Path to the sqlite database where generated circuits are recorded; '
+                                 '"@name.sqlite" puts a new database in RYSY_DL_DB_DIR (default ~/.rysy_dl/db). '
                                  'If it already exists, you will be prompted to insert, overwrite, or quit. '
                                  'May instead be given as "db_name" in --config. Not required with --dry-run.')
     gc_parser.add_argument('--config', type=str, default=None,
@@ -485,8 +663,9 @@ def main():
 
     view_circuits_parser = subparsers.add_parser('view-circuits', help='Render every circuit in a database, one at a time')
     view_circuits_parser.add_argument('db_name', nargs='?', default=None,
-                                       help='Path to the sqlite database of circuits. '
-                                            'Defaults to the database packaged with rysy_dl.')
+                                       help='Path to the sqlite database of circuits; "@name.sqlite" names a '
+                                            'database in rysy_dl\'s own folder or in RYSY_DL_DB_DIR (default '
+                                            '~/.rysy_dl/db). Defaults to the database packaged with rysy_dl.')
     view_circuits_parser.add_argument('--id', type=int, default=None,
                                        help='Only display the circuit with this id, instead of stepping through '
                                             'the whole database. The id is shown in the title of each circuit '
@@ -498,13 +677,74 @@ def main():
                                                 f'or between MIN and MAX inclusive.')
     view_circuits_parser.set_defaults(func=cmd_view_circuits)
 
+    select_parser = subparsers.add_parser(
+        'select-circuits',
+        help='Build a database of the circuits in another database that pass a set of filters '
+             '(e.g. a small database for one PrairieLearn question)')
+    select_parser.add_argument('db_name',
+                               help='Path to the sqlite database to write; "@name.sqlite" puts a new database in '
+                                    'RYSY_DL_DB_DIR (default ~/.rysy_dl/db). If it already exists, you will be '
+                                    'prompted to insert into it, overwrite it, or quit (see --if-exists).')
+    select_parser.add_argument('--source', default=None, metavar='DB',
+                               help='Path to the sqlite database to select circuits from; "@name.sqlite" names '
+                                    'a database in rysy_dl\'s own folder or in RYSY_DL_DB_DIR (default '
+                                    '~/.rysy_dl/db). It is never modified. Defaults to the database packaged '
+                                    'with rysy_dl.')
+    for name, description in VIEW_CIRCUITS_FILTERS.items():
+        select_parser.add_argument(f"--{name.replace('_', '-')}", type=_int_or_range, default=None,
+                                   metavar='N|MIN-MAX',
+                                   help=f'Only select circuits whose {description} is N, '
+                                        f'or between MIN and MAX inclusive.')
+    select_parser.add_argument('--netlist-filter', type=_netlist_filter, action='append', default=None,
+                               metavar='NAME',
+                               help='Only select circuits that pass this function from circuit_filters. May '
+                                    'be given more than once; a circuit must pass every one. One of: '
+                                    + ', '.join(sorted(NETLIST_FILTERS)))
+    select_parser.add_argument('--max-circuits', type=_positive_int, default=None, metavar='N',
+                               help='Add at most N circuits, chosen at random from those that pass every '
+                                    'filter (default: every circuit that passes)')
+    select_parser.add_argument('--seed', type=int, default=None,
+                               help='Seed for choosing circuits with --max-circuits; the same seed, source, '
+                                    'and filters always choose the same circuits. If not given, one is chosen '
+                                    'at random and reported.')
+    select_parser.add_argument('--if-exists', type=str, default=None, choices=['insert', 'overwrite'],
+                               help='What to do if db_name already exists: insert into it (keeping the '
+                                    'circuits already there) or overwrite it. If not given, you will be '
+                                    'prompted interactively.')
+    select_parser.set_defaults(func=cmd_select_circuits)
+
     upgrade_parser = subparsers.add_parser('upgrade-db', help='Update circuit databases to the current schema, in place')
     upgrade_parser.add_argument('db_names', nargs='+', metavar='db_name',
                                  help='Path to a sqlite database of circuits. Databases that are already '
                                       'current are left unchanged.')
     upgrade_parser.set_defaults(func=cmd_upgrade_db)
 
-    args = parser.parse_args()
+    dbs_parser = subparsers.add_parser(
+        'generate-dbs',
+        help='Build databases from recipes: the standard large databases, or your own',
+        description='Build each named database from its recipe, a generate-circuits config file named '
+                    'after it: NAME.cfg builds @NAME.sqlite, which goes in RYSY_DL_DB_DIR (default '
+                    '~/.rysy_dl/db). Standard recipes ship with rysy_dl; put your own recipes in the '
+                    'same folder as your databases.')
+    dbs_parser.add_argument('names', nargs='*', metavar='NAME',
+                            help='Databases to build, e.g. circuit_templates_n3-9 (or @circuit_templates_n3-9.sqlite)')
+    dbs_parser.add_argument('--list', action='store_true',
+                            help='List the recipes and whether each database has been built')
+    dbs_parser.add_argument('--show', metavar='NAME', default=None,
+                            help='Print a recipe, e.g. to copy as a starting point for your own')
+    dbs_parser.add_argument('--workers', type=int, default=0, metavar='N',
+                            help='Processes to use, as for generate-circuits (default: 0, one per CPU)')
+    dbs_parser.add_argument('--if-exists', default=None, choices=['insert', 'overwrite'],
+                            help='What to do if a database already exists. If not given, you will be prompted.')
+    dbs_parser.add_argument('--nauty-dir', default=None,
+                            help='Directory with the nauty programs, as for generate-circuits')
+    dbs_parser.set_defaults(func=cmd_generate_dbs)
+
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     logging.basicConfig(level=LOG_LEVELS[args.log_level])
     args.func(args)
 

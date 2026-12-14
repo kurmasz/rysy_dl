@@ -39,3 +39,100 @@ Expect a speed-up of roughly the number of performance cores. Notes:
 * `--show-graphs` needs `--workers 1`, since it waits for a keypress after each circuit.
 * Each DAG size starts its own pool of workers, which takes a second or two, so for small, quick
   runs (e.g. `--gate-assignment and-only`) more workers don't help.
+
+## `generate-dbs`
+
+`generate-dbs` builds databases from *recipes*: `generate-circuits` config files named after the
+database they make, so `NAME.cfg` builds `@NAME.sqlite` (see [db.md](db.md#database-names)). The
+recipes for the larger standard databases, which are too big to ship with `rysy_dl`, ship with it
+instead, so anyone who has installed `rysy_dl` (and nauty) can build them:
+
+```
+rysy_dl generate-dbs circuit_templates_n3-9
+```
+
+* `--list` lists every recipe, what its database holds, and whether it has been built.
+* `--show NAME` prints a recipe, e.g. to copy as a starting point for your own.
+* Your own recipes go in your database folder (`RYSY_DL_DB_DIR`, default `~/.rysy_dl/db`), next to
+  the databases they build: `~/.rysy_dl/db/gates5.cfg` makes `rysy_dl generate-dbs gates5` build
+  `@gates5.sqlite`. They can't share a name with a standard recipe or start with `builtin_`, so a
+  name means the same database on every machine.
+* `--workers N` defaults to 0 (one process per CPU); the database is the same for any number.
+  `--if-exists` and `--nauty-dir` work as for `generate-circuits`.
+* All the names are checked before anything is built, so a typo can't stop a long run partway.
+
+The recipes of the databases that ship with `rysy_dl` (`builtin_...`) are included for reference;
+`generate-dbs` doesn't build those (in a source checkout, `scripts/generate_builtin_dbs.sh` does).
+
+## `select-circuits`
+
+`select-circuits` builds a new database holding the circuits in an existing database that pass a
+set of filters. Its main use is making a small database for one PrairieLearn question: run the
+filters once, offline, against a large database, and ship only the circuits that pass. The source
+database is never modified. (To build a question's databases from a Python script instead, see
+[questions.md](questions.md).)
+
+```
+rysy_dl select-circuits q3_and_or.sqlite --num-inputs 3 --num-gates-core 3-4 \
+    --netlist-filter balanced_gate_mix --netlist-filter balanced_truth_table
+```
+
+* `--source DB` is the database to read. It defaults to the database packaged with `rysy_dl`;
+  `@name.sqlite` names a database in `rysy_dl`'s own folder or your database folder (see
+  [db.md](db.md#database-names)).
+* The column options (`--num-inputs`, `--num-gates-core`, `--depth`, ...) are the same as
+  `view-circuits`'s. Each takes `N` (an exact match) or `MIN-MAX` (an inclusive range). The
+  database query checks them, so they cost almost nothing.
+* `--netlist-filter NAME` runs the function `NAME` from `circuit_filters` on every circuit that
+  passes the column options, and keeps the circuit only if it returns True. Give it more than once
+  to require several filters. `--help` lists the names; `-` may be used in place of `_`.
+* `--max-circuits N` adds at most `N` circuits, chosen at random from those that pass every
+  filter (see below).
+* `--seed S` makes the random choice repeatable: the same seed, source database, and filters
+  always choose the same circuits. Without `--seed`, a seed is chosen for you and reported, so you
+  can make the same database again later.
+* If the output database already exists, you are asked whether to insert into it, overwrite it,
+  or quit. `--if-exists insert` or `--if-exists overwrite` answers in advance, for scripts.
+  `--max-circuits` counts only the circuits added by this run.
+
+The circuits keep their order from the source database but get new ids. When it finishes,
+`select-circuits` reports how many circuits passed the column options and how many of those
+passed every netlist filter.
+
+### Sampling: `--max-circuits` and `--seed`
+
+A per-question database doesn't need every circuit that passes: a few thousand distinct circuits
+is plenty for an "ask-me-another" question, and at about 100 bytes each, it keeps the database
+small. With `--max-circuits N`, `select-circuits` puts the circuits that match the column options
+in a random order and runs the netlist filters on them one at a time until `N` pass. The result is
+a uniformly random sample of the circuits that pass every filter, and the netlist filters, which
+are the slow part, run only until the sample is full.
+
+Because it stops early, `select-circuits` doesn't know how many circuits pass in all. It reports
+how many it examined instead, e.g.
+
+```
+Added 500 circuits to 'q3_and_or.sqlite'
+  10989 circuits in '.../builtin_concrete_circuits_n4-8.sqlite' match the column filters
+  500 of 3013 examined in random order passed every netlist filter (stopped at --max-circuits 500)
+  seed: 1234 (run with --seed 1234 to choose the same circuits again)
+```
+
+so about one circuit in six passes, roughly 1,800 of the 10,989. If fewer than `N` circuits pass,
+all of them are added and a warning says so.
+
+From Python, `circuit_database.select_circuits` does the same thing, and its netlist filters can
+be any function that takes a netlist, e.g. `functools.partial(balanced_truth_table,
+min_rows_of_each_value=3)`:
+
+```python
+from rysy_dl import circuit_database, circuit_filters
+
+counts = circuit_database.select_circuits(
+    "@builtin_concrete_circuits_n4-8.sqlite", "q3_and_or.sqlite",
+    [circuit_filters.balanced_gate_mix, circuit_filters.balanced_truth_table],
+    max_circuits=500, seed=1234,
+    num_inputs=3, num_gates_core=(3, 4),
+)
+print(counts.num_matched, counts.num_examined, counts.num_selected)
+```
