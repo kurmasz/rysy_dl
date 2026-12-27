@@ -9,6 +9,6 @@ set -euo pipefail
 # Locate the database directory relative to this script, so it works from any working directory.
 DB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../src/rysy_dl/db" && pwd)"
 
-for name in builtin_circuit_templates_n3-8 builtin_concrete_circuits_n4-8; do
+for name in builtin_circuit_templates_n3-8 builtin_gv1_g2-4; do
     rysy_dl generate-circuits --config "$DB_DIR/recipes/$name.cfg" --workers 0 "$DB_DIR/$name.sqlite"
 done

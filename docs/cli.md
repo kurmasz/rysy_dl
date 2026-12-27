@@ -2,7 +2,8 @@
 
 ## `generate-circuits`
 
-This feature generates a library of 
+This feature generates a database of combinational circuits.
+
 ### Edge limits: `--max-edges` and `--max-extra-edges`
 
 An edge is a wire from an input or gate into a gate, including the output gate's inputs (NOT gates
@@ -51,12 +52,17 @@ instead, so anyone who has installed `rysy_dl` (and nauty) can build them:
 rysy_dl generate-dbs circuit_templates_n3-9
 ```
 
+* `--all` builds every standard database (not your own recipes, and not the databases that ship
+  with `rysy_dl`).
 * `--list` lists every recipe, what its database holds, and whether it has been built.
 * `--show NAME` prints a recipe, e.g. to copy as a starting point for your own.
 * Your own recipes go in your database folder (`RYSY_DL_DB_DIR`, default `~/.rysy_dl/db`), next to
   the databases they build: `~/.rysy_dl/db/gates5.cfg` makes `rysy_dl generate-dbs gates5` build
   `@gates5.sqlite`. They can't share a name with a standard recipe or start with `builtin_`, so a
   name means the same database on every machine.
+* Give recipes short names, such as `gv1_3i5g`, and describe the database in the recipe's comments:
+  the first comment line is what `--list` shows, and `generate-circuits` stores the whole recipe in
+  the database it builds, where [`db-info`](#db-info) shows it.
 * `--workers N` defaults to 0 (one process per CPU); the database is the same for any number.
   `--if-exists` and `--nauty-dir` work as for `generate-circuits`.
 * All the names are checked before anything is built, so a typo can't stop a long run partway.
@@ -113,7 +119,7 @@ how many it examined instead, e.g.
 
 ```
 Added 500 circuits to 'q3_and_or.sqlite'
-  10989 circuits in '.../builtin_concrete_circuits_n4-8.sqlite' match the column filters
+  10989 circuits in '.../builtin_gv1_g2-4.sqlite' match the column filters
   500 of 3013 examined in random order passed every netlist filter (stopped at --max-circuits 500)
   seed: 1234 (run with --seed 1234 to choose the same circuits again)
 ```
@@ -129,10 +135,53 @@ min_rows_of_each_value=3)`:
 from rysy_dl import circuit_database, circuit_filters
 
 counts = circuit_database.select_circuits(
-    "@builtin_concrete_circuits_n4-8.sqlite", "q3_and_or.sqlite",
+    "@builtin_gv1_g2-4.sqlite", "q3_and_or.sqlite",
     [circuit_filters.balanced_gate_mix, circuit_filters.balanced_truth_table],
     max_circuits=500, seed=1234,
     num_inputs=3, num_gates_core=(3, 4),
 )
 print(counts.num_matched, counts.num_examined, counts.num_selected)
 ```
+
+## `db-info`
+
+`rysy_dl db-info DB ...` shows what each database holds (how many circuits, by number of inputs
+and core gates) and how it was built. With no database, it shows the one packaged with `rysy_dl`.
+
+Every database records how its circuits got there: one entry for each run of `generate-circuits`
+(including `generate-dbs`), `select-circuits`, `select_circuits`, or `selected_circuits_db` that added
+to it. `generate-circuits` keeps its settings and the whole text of its recipe or config file,
+comments included, so the description travels with the database wherever it is copied. A
+selection keeps its source database, filters, and counts, and also the source's own history, so a
+question's database can show the recipe its circuits ultimately came from:
+
+```
+$ rysy_dl db-info question/g3.sqlite
+.../question/g3.sqlite (20.0 KB): 20 circuits
+    inputs  gates  circuits
+         3      3        20
+
+How it was built:
+  1. selected_circuits_db, 2026-12-14 16:54, rysy_dl 0.1.0: added 20 circuits in 0.0s
+     source: @small.sqlite
+     column_filters: num_gates_core=3
+     netlist_filters: balanced_gate_mix
+     max_circuits: 20
+     ...
+     How @small.sqlite was built:
+       1. generate-circuits, 2026-12-14 16:54, rysy_dl 0.1.0: added 681 circuits in 2.8s
+          num_inputs: 3
+          num_gates: 2-3
+          ...
+          recipe (small_3i3g.cfg):
+            | # 3 inputs and 2-3 core gates, every gate assignment and NOT pattern.
+            | num_inputs: 3
+            ...
+```
+
+A run that stops partway (an error, Ctrl-C) is listed as "did not finish". Other databases are
+named by `@` name or file name only, never by full path, so a database you share doesn't carry the
+folders of the computer it was built on. Databases built before `rysy_dl` kept this history, which
+includes the ones that ship with it until they are rebuilt, have none.
+
+From Python, `CircuitDatabase.build_history()` returns the same history as a list of dicts.

@@ -41,6 +41,12 @@ class FakeDB:
     def __exit__(self, *exc_info):
         return False
 
+    def start_build(self, tool, settings, recipe=None):
+        return 1
+
+    def finish_build(self, build_id, circuits_added, **details):
+        pass
+
 
 def make_args(**overrides):
     """Build a Namespace with every generate-circuits attribute defaulted to

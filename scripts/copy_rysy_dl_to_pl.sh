@@ -27,7 +27,7 @@ RSYNC_OPTS=(-av --delete
     --exclude '.gitignore'
     # Ship only the default database and the small and-only templates. Excluded files are also
     # left untouched in DEST. (The course's db/.gitignore must allow the same files.)
-    --include 'db/builtin_concrete_circuits_n4-8.sqlite'
+    --include 'db/builtin_gv1_g2-4.sqlite'
     --include 'db/builtin_circuit_templates_n3-8.sqlite'
     --exclude 'db/*.sqlite'
 )

@@ -27,8 +27,9 @@ circuit_serialization.serializable_to_circuit).
 """
 
 from .circuit import Circuit
-from .circuit_database import CircuitDatabase, build_question_db
+from .circuit_database import CircuitDatabase, selected_circuits_db
 from .circuit_layout import assign_source_labels
+from .db import here
 
 def _default_circuit_factory(entry):
     assign_source_labels(entry['netlist'])

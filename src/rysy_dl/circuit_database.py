@@ -16,17 +16,26 @@ Schema:
   max_shared_subcircuit_depth: int (0 if no gate output is shared; see graph_filters.max_shared_subcircuit_depth)
   graph: blob (see circuit_serialization.circuit_to_bytes)
 
+A second table, `builds`, records how the circuits got there: one row for each run of
+generate-circuits, `select_circuits`, or `selected_circuits_db` that added to the database (see
+`CircuitDatabase.build_history`).
+
 The file's format version is stored in `PRAGMA user_version` (see `FORMAT_VERSION`); `upgrade`
 converts files written in older formats.
 """
 
 from collections import namedtuple
+from contextlib import contextmanager
+from datetime import datetime
+import importlib.metadata
+import json
 import os
 import pickle   # only for reading graphs written in format version 0, in `upgrade`
 import random
 import sqlite3
 from pathlib import Path
 import sys
+import time
 import warnings
 from typing import Callable, ClassVar, Optional, TYPE_CHECKING
 
@@ -35,6 +44,7 @@ import networkx as nx
 from . import graph_filters
 
 from .graph_analyzers import num_sources_and_gates
+from .circuit_filters import _subexpression_truth_tables
 from .circuit_serialization import bytes_to_circuit, circuit_to_bytes, serializable_to_circuit
 from .db import (DEFAULT_DB_PATH, check_not_builtin, db_not_found_message, is_at_name, is_builtin_name,
                  resolve_db_path)
@@ -83,13 +93,34 @@ CREATE TABLE IF NOT EXISTS {TABLE_NAME} (
 """
 
 # Lets the usual question queries read only the matching rows instead of the whole table: for
-# builtin_concrete_circuits_n4-8, a 3-input query reads 0.8 MB instead of 28 MB, for 5.6 MB more on disk.
+# builtin_gv1_g2-4, a 3-input query reads 0.8 MB instead of 28 MB, for 5.6 MB more on disk.
 # It speeds up queries but doesn't change what's stored, so it isn't part of FORMAT_VERSION;
 # `upgrade` adds it to databases created without it.
 INDEX_NAME = f"{TABLE_NAME}_by_size"
 INDEX_SCHEMA = f"""
 CREATE INDEX IF NOT EXISTS {INDEX_NAME}
     ON {TABLE_NAME} (num_inputs, num_gates_core, max_shared_subcircuit_depth)
+"""
+
+# How the circuits got into the database: one row for each run of generate-circuits,
+# `select_circuits`, or `selected_circuits_db` that added to it (see `CircuitDatabase.start_build`).
+# The table is created when the first build is recorded, so a file written before rysy_dl kept
+# this history simply has none. Like the index, it isn't part of FORMAT_VERSION: older versions of
+# rysy_dl ignore it.
+BUILD_TABLE = 'builds'
+BUILD_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS {BUILD_TABLE} (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    tool            TEXT NOT NULL,
+    started         TEXT NOT NULL,
+    finished        TEXT,
+    rysy_dl_version TEXT NOT NULL,
+    settings        TEXT NOT NULL,
+    recipe          TEXT,
+    circuits_added  INTEGER,
+    results         TEXT,
+    run_seconds     REAL
+)
 """
 
 # Every column except id/graph, in schema order -- reused by CircuitDatabase.add (INSERT)
@@ -201,6 +232,31 @@ def _schema_object_exists(conn, kind, name):
     """True if the database has a table or index (`kind`) called `name`."""
     return conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?", (kind, name)).fetchone() is not None
+
+
+def _now():
+    """The current local time, to the second, with its UTC offset (ISO 8601)."""
+    return datetime.now().astimezone().isoformat(timespec='seconds')
+
+
+def rysy_dl_version():
+    """The installed rysy_dl's version, or 'unknown' (e.g. a copy that wasn't installed, as in a
+    PrairieLearn course)."""
+    try:
+        return importlib.metadata.version('rysy_dl')
+    except importlib.metadata.PackageNotFoundError:
+        return 'unknown'
+
+
+def db_label(db_path):
+    """How a build record names a database it read: an '@' name as given, the default database as
+    such, and any other path by its file name alone, so a database shared with others doesn't
+    carry the folders (and user name) of the computer it was built on."""
+    if db_path is None:
+        return f"{DEFAULT_DB_PATH.name} (the default database)"
+    if is_at_name(db_path):
+        return str(db_path)
+    return os.path.basename(os.fspath(db_path))
 
 
 def _format_error(db_path, version):
@@ -346,6 +402,70 @@ class CircuitDatabase:
         """Commit any inserts made since the last commit."""
         self._open_conn().commit()
         self._pending = 0
+
+    def start_build(self, tool, settings, recipe=None):
+        """
+        Record that `tool` is about to add circuits to this database, and how. The record is
+        committed at once, so a run that stops partway is still listed (as unfinished) in
+        `build_history`; call `finish_build` when it's done.
+
+        :param tool: What is adding the circuits, e.g. ``'generate-circuits'``.
+        :param settings: A dict of the settings that decide which circuits are added. It is stored
+                         as JSON, so its values must be JSON-serializable (tuples become lists).
+        :param recipe: The text of the config file the settings came from, comments and all, if any.
+        :returns: The record's id, for `finish_build`.
+        """
+        conn = self._open_conn()
+        conn.execute(BUILD_SCHEMA)
+        cursor = conn.execute(
+            f"INSERT INTO {BUILD_TABLE} (tool, started, rysy_dl_version, settings, recipe) "
+            f"VALUES (?, ?, ?, ?, ?)",
+            (tool, _now(), rysy_dl_version(), json.dumps(settings), recipe))
+        self.commit()
+        return cursor.lastrowid
+
+    def finish_build(self, build_id, circuits_added, *, run_seconds=None, results=None):
+        """
+        Mark the build `start_build` recorded as finished, committing it along with its circuits.
+
+        :param build_id: What `start_build` returned.
+        :param circuits_added: How many circuits the build added.
+        :param run_seconds: How long it took, if known.
+        :param results: A dict of anything else worth keeping about the outcome (stored as JSON).
+        """
+        self.commit()
+        self._open_conn().execute(
+            f"UPDATE {BUILD_TABLE} SET finished = ?, circuits_added = ?, run_seconds = ?, results = ? "
+            f"WHERE id = ?",
+            (_now(), circuits_added, run_seconds, None if results is None else json.dumps(results),
+             build_id))
+        self.commit()
+
+    def build_history(self):
+        """
+        How the circuits got into this database: one dict per recorded build, oldest first, with
+        the keys 'tool', 'started', 'finished' (None if it didn't finish), 'rysy_dl_version',
+        'settings' (a dict), 'recipe' (the config file's text, or None), 'circuits_added',
+        'results' (a dict, or None), and 'run_seconds'. Empty if no build was recorded, as for a
+        database written before rysy_dl kept this history.
+        """
+        conn = self._open_conn()
+        if not _schema_object_exists(conn, 'table', BUILD_TABLE):
+            return []
+        history = []
+        for row in conn.execute(f"SELECT * FROM {BUILD_TABLE} ORDER BY id"):
+            record = {key: row[key] for key in row.keys() if key != 'id'}
+            record['settings'] = json.loads(record['settings'])
+            if record['results'] is not None:
+                record['results'] = json.loads(record['results'])
+            history.append(record)
+        return history
+
+    def count_by_size(self):
+        """How many circuits the database holds for each number of inputs and core gates: a list
+        of ``(num_inputs, num_gates_core, count)``, smallest first."""
+        return [tuple(row) for row in self._open_conn().execute(
+            f"SELECT num_inputs, num_gates_core, COUNT(*) FROM {TABLE_NAME} GROUP BY 1, 2 ORDER BY 1, 2")]
 
     def query(self, where=None, params=(), limit=None):
         """
@@ -611,6 +731,10 @@ def select_circuits(source, dest, netlist_filters=(), *, max_circuits=None, seed
     Circuits are added in `source`'s order (also when sampled), so `dest`'s ids are new but its
     order is the same.
 
+    `dest` records the selection in its build history (see `CircuitDatabase.build_history`): the
+    source database (by name, not full path), the filters, the counts, and the source's own build
+    history, so a question's database can say where its circuits came from.
+
     :param source: Path of the database to read. ``None`` means the database packaged with
                    rysy_dl; a string prefixed with '@' names a database (see
                    `rysy_dl.db.resolve_db_path`).
@@ -629,6 +753,13 @@ def select_circuits(source, dest, netlist_filters=(), *, max_circuits=None, seed
                         a keyword isn't a stat column, `max_circuits` is less than 1, or `seed`
                         is given without `max_circuits`.
     """
+    return _select_circuits(source, dest, netlist_filters, max_circuits, seed, column_filters,
+                            tool='select_circuits', extra_settings={})
+
+
+def _select_circuits(source, dest, netlist_filters, max_circuits, seed, column_filters, tool, extra_settings):
+    """`select_circuits`, recording the build in `dest` as `tool`, with `extra_settings` added to
+    the settings it records."""
     if max_circuits is not None and max_circuits < 1:
         raise ValueError(f"max_circuits must be at least 1, not {max_circuits!r}")
     if seed is not None and max_circuits is None:
@@ -646,6 +777,17 @@ def select_circuits(source, dest, netlist_filters=(), *, max_circuits=None, seed
 
     create(dest_path)
     with CircuitDatabase(source_path, read_only=True) as source_db, CircuitDatabase(dest_path) as dest_db:
+        start = time.perf_counter()
+        settings = {
+            'source': db_label(source),
+            'column_filters': column_filters,
+            'netlist_filters': [_filter_name(f) for f in netlist_filters],
+            'max_circuits': max_circuits,
+            'seed': seed,
+            **extra_settings,
+            'source_history': source_db.build_history(),
+        }
+        build_id = dest_db.start_build(tool, settings)
         if max_circuits is None:
             # Stream: every matching circuit is examined, and added as soon as it passes.
             num_examined = num_selected = 0
@@ -673,87 +815,119 @@ def select_circuits(source, dest, netlist_filters=(), *, max_circuits=None, seed
             for entry in sorted(chosen, key=lambda e: e['id']):
                 dest_db.add(entry['netlist'])
             num_selected = len(chosen)
+        dest_db.finish_build(build_id, num_selected, run_seconds=round(time.perf_counter() - start, 1),
+                             results={'num_matched': num_matched, 'num_examined': num_examined})
     logger.info("selected %d of %d matching circuits (%d examined) from %s into %s",
                 num_selected, num_matched, num_examined, source_path, dest_path)
     return SelectionCounts(num_matched, num_examined, num_selected)
 
 
-def build_question_db(script_file, name, netlist_filters=(), *, max_circuits=None, min_circuits=None,
-                      seed=0, source=None, **column_filters):
+# `selected_circuits_db` counts distinct truth tables only up to this many inputs: a table has 2^inputs rows.
+MAX_INPUTS_FOR_TABLE_COUNT = 8
+
+
+@contextmanager
+def selected_circuits_db(db_path):
     """
-    Build the circuit database `<name>.sqlite` for a PrairieLearn question, in the directory that
-    holds `script_file`. Meant for a script kept next to the question's server.py, run once before
-    committing the databases it writes, with one call per database:
+    Build a database of circuits selected from other databases. It can combine several selections,
+    each with its own source and filters. A typical use is a small database for one PrairieLearn
+    question, in the same folder as the script that builds it (see `rysy_dl.here`):
 
-        build_question_db(__file__, 'g3', [balanced_gate_mix], num_inputs=3, num_gates_core=3,
-                          max_circuits=150, min_circuits=50)
+        with selected_circuits_db(here('quiz.sqlite')) as db:
+            db.add_selected(filters, num_inputs=3, num_gates_core=3, num_circuits=150)
+            db.add_selected(filters, num_inputs=3, num_gates_core=4, num_circuits=150)
 
-    The circuits are chosen as in `select_circuits`, with the same `netlist_filters`,
-    `max_circuits`, `source`, and `column_filters`, but each call builds the database from scratch:
-    an existing `<name>.sqlite` is replaced, not added to. With `max_circuits`, `seed` defaults to
-    0, so running the script again builds the same database.
+    See `SelectedCircuitsDatabase.add_selected`. Any existing database at `db_path` is replaced when
+    the block ends. If anything in the block fails, the existing file is left as it was.
 
-    If the build fails, including when fewer than `min_circuits` circuits pass the filters, there
-    is no `<name>.sqlite` afterward (an older one is removed too), so a question can't go on using
-    a database that no longer matches its script. The one exception is a `name` that would replace
-    `source`: that raises before anything is touched.
+    Prints a line for each selection, then a summary with the number of distinct truth tables: if
+    there are few, an exercise that uses these circuits has few different answers. (The number is left
+    out if any circuit has more than `MAX_INPUTS_FOR_TABLE_COUNT` inputs.)
 
-    Prints a one-line summary.
-
-    :param script_file: Path of the calling script (pass ``__file__``); the database is written to
-                        its directory. A directory may be given instead.
-    :param name: The database's name: it is written to `<name>.sqlite` (a name that already ends in
-                 '.sqlite' is used as is). A plain file name, without directories.
-    :param netlist_filters: Functions that each take a netlist and return a bool; see `select_circuits`.
-    :param max_circuits: The most circuits to put in the database, chosen at random from those that
-                         pass every filter, or ``None`` for every one that passes.
-    :param min_circuits: The fewest circuits the database may hold, or ``None`` for no minimum.
-    :param seed: Seed for the random choice when `max_circuits` is given; ignored otherwise.
-    :param source: The database to choose circuits from; ``None`` means the database packaged with
-                   rysy_dl. See `select_circuits`.
-    :param column_filters: Requirements on the stat columns, e.g. ``num_inputs=3`` or
-                           ``depth=(2, 4)``; see `stat_filter_where`.
-    :returns: The `SelectionCounts` from `select_circuits`.
-    :raises ValueError: If `name` isn't a plain file name or would replace `source`, if
-                        `min_circuits` is more than `max_circuits`, if fewer than `min_circuits`
-                        circuits pass the filters, or for any reason `select_circuits` raises one.
-    :raises FileNotFoundError: If `source` doesn't exist.
+    :param db_path: Path of the database to build, or an '@' name (see `rysy_dl.db.resolve_db_path`).
+    :raises ValueError: If `db_path` is a directory or an '@builtin_' name, or the block adds nothing.
     """
-    if not name or '/' in name or os.sep in name or (os.altsep and os.altsep in name):
-        raise ValueError(f"name must be a plain file name, without directories, not {name!r}")
-    directory = script_file if os.path.isdir(script_file) else os.path.dirname(os.path.abspath(script_file))
-    file_name = name if name.endswith('.sqlite') else name + '.sqlite'
-    dest_path = os.path.join(directory, file_name)
-    source_path = resolve_db_path(DEFAULT_DB_PATH if source is None else source)
-    if os.path.exists(dest_path) and os.path.exists(source_path) and os.path.samefile(source_path, dest_path):
-        raise ValueError(f"{file_name} would replace the source database: {dest_path}")
-
-    # Build into a separate file and move it into place only once it is complete, so a run that
-    # stops partway (an error, Ctrl-C) never leaves a partial database under the real name.
+    check_not_builtin(db_path)
+    dest_path = os.fspath(resolve_db_path(db_path))
+    if os.path.isdir(dest_path):
+        raise ValueError(f"{dest_path} is a directory; give the path of the database file to build")
+    if is_at_name(db_path):
+        os.makedirs(os.path.dirname(dest_path), exist_ok=True)
     partial_path = dest_path + '.partial'
     _remove_if_exists(partial_path)
     try:
-        if min_circuits is not None and max_circuits is not None and min_circuits > max_circuits:
-            raise ValueError(f"min_circuits ({min_circuits}) is more than max_circuits ({max_circuits})")
-        counts = select_circuits(source, partial_path, netlist_filters, max_circuits=max_circuits,
-                                 seed=None if max_circuits is None else seed, **column_filters)
-        if min_circuits is not None and counts.num_selected < min_circuits:
-            raise ValueError(
-                f"only {_circuits(counts.num_selected)} pass the filters for {file_name} "
-                f"({counts.num_matched} match the column filters), fewer than min_circuits "
-                f"({min_circuits}); {file_name} was not built")
+        yield SelectedCircuitsDatabase(dest_path, partial_path)
+        if not os.path.exists(partial_path):
+            raise ValueError(f"{os.path.basename(dest_path)} was not built: nothing was added to it")
+        num_circuits, num_tables = _count_truth_tables(partial_path)
         os.replace(partial_path, dest_path)
-    except BaseException:
+    finally:
         _remove_if_exists(partial_path)
-        _remove_if_exists(dest_path)
-        raise
+    summary = f"Built {os.path.basename(dest_path)}: {_circuits(num_circuits)}"
+    if num_tables is not None:
+        summary += f", {num_tables} distinct truth table" + ("" if num_tables == 1 else "s")
+    print(summary)
 
-    if max_circuits is not None and counts.num_selected == max_circuits:
-        detail = f"a random sample; {counts.num_matched} match the column filters"
-    else:
-        detail = "every one that passes the filters"
-    print(f"Built {file_name}: {_circuits(counts.num_selected)} ({detail})")
-    return counts
+
+class SelectedCircuitsDatabase:
+    """The database a `selected_circuits_db` block is building. Created by `selected_circuits_db`, not directly."""
+
+    def __init__(self, dest_path, partial_path):
+        self._dest_path = dest_path
+        self._partial_path = partial_path
+
+    def add_selected(self, netlist_filters=(), *, num_circuits=None, source=None, seed=0, **column_filters):
+        """
+        Add circuits from `source` that pass every filter. The filters are those of `select_circuits`.
+
+        Selections are independent: a circuit that two of them choose is added twice, so give them
+        different `column_filters` (such as different numbers of gates).
+
+        :param netlist_filters: Functions that each take a netlist and return a bool.
+        :param num_circuits: How many circuits to add, chosen at random from those that pass, or
+                             ``None`` for every one that passes.
+        :param source: The database to choose from; ``None`` means the one packaged with rysy_dl.
+        :param seed: Seed for the random choice, so running the script again chooses the same circuits.
+        :param column_filters: Requirements on the stat columns, e.g. ``num_inputs=3`` or ``depth=(2, 4)``.
+        :returns: The `SelectionCounts` from `select_circuits`.
+        :raises ValueError: If fewer than `num_circuits` circuits pass the filters, or none do.
+        :raises FileNotFoundError: If `source` doesn't exist.
+        """
+        file_name = os.path.basename(self._dest_path)
+        source_path = resolve_db_path(DEFAULT_DB_PATH if source is None else source)
+        if (os.path.exists(self._dest_path) and os.path.exists(source_path)
+                and os.path.samefile(source_path, self._dest_path)):
+            raise ValueError(f"{file_name} would replace the source database: {self._dest_path}")
+        if num_circuits is not None and num_circuits < 1:
+            raise ValueError(f"num_circuits must be at least 1, not {num_circuits!r}")
+        counts = _select_circuits(source, self._partial_path, netlist_filters, num_circuits,
+                                  None if num_circuits is None else seed, column_filters,
+                                  tool='selected_circuits_db', extra_settings={'name': file_name})
+        description = ", ".join(f"{key}={value}" for key, value in column_filters.items()) or "any size"
+        if counts.num_selected < (num_circuits or 1):
+            wanted = "" if num_circuits is None else f", fewer than num_circuits ({num_circuits})"
+            raise ValueError(f"only {_circuits(counts.num_selected)} ({description}) pass the filters for "
+                             f"{file_name}{wanted}; {file_name} was not built")
+        print(f"  {_circuits(counts.num_selected)}: {description}")
+        return counts
+
+
+def _count_truth_tables(db_path):
+    """``(number of circuits, number of distinct truth tables)`` in the database. Tables are compared
+    with each circuit's inputs in node order. The second is ``None`` if any circuit has more than
+    `MAX_INPUTS_FOR_TABLE_COUNT` inputs."""
+    tables = set()
+    with CircuitDatabase(db_path, read_only=True) as db:
+        sizes = db.count_by_size()
+        num_circuits = sum(count for _, _, count in sizes)
+        if any(num_inputs > MAX_INPUTS_FOR_TABLE_COUNT for num_inputs, _, _ in sizes):
+            return num_circuits, None
+        for entry in db.iterate():
+            netlist = entry['netlist']
+            node_tables, _ = _subexpression_truth_tables(netlist)
+            outputs = [n for n in netlist.nodes() if netlist.out_degree(n) == 0 and netlist.in_degree(n) > 0]
+            tables.add((entry['num_inputs'], *(node_tables[n] for n in outputs)))
+    return num_circuits, len(tables)
 
 
 def _circuits(count):
@@ -849,7 +1023,7 @@ def upgrade(db_path):
             raise
         if rewrite_rows:
             # Rewriting every row leaves pages partly empty (filling in num_gates_core alone made
-            # builtin_concrete_circuits_n4-8 about 12% larger, and shorter graph blobs leave even more gaps).
+            # builtin_gv1_g2-4 about 12% larger, and shorter graph blobs leave even more gaps).
             # VACUUM repacks the file.
             conn.execute("VACUUM")
         return changes

@@ -1,6 +1,6 @@
 # rysy_dl
 
-This Python library supports the creation, storage, curation, selection, customization, and display of combinational circuits used for computer organization exercises. We designed `rysy_dl` specifically for use with PrairieLearn, but we expect it to be helpful in any situation where instructors need to generate a variety of exercises quickly (e.g., "ask-me-another" exercises.[^ask-me-another], or generating multiple versions of a paper-and-pencil quiz). 
+This Python library supports the creation, storage, curation, selection, customization, and display of combinational circuits used for digital logic exercises. We designed `rysy_dl` specifically for use with PrairieLearn, but we expect it to be helpful in any situation where instructors want to generate a variety of exercises quickly (e.g., "ask-me-another" exercises.[^ask-me-another], or generating multiple versions of a paper-and-pencil quiz). 
 
 The library includes:
 
@@ -13,37 +13,28 @@ The library includes:
 
 It is difficult to randomly generate circuits that are suitable for combinational circuit problems. At a high level there are two main approaches, each with its own shortcomings: 
   1. Simple generation techniques tend to (a) over-sample certain underlying structures and (b) produce "dumb" circuits (e.g., a circuit with an AND gate that has both `X` and `X'` as inputs). One way to avoid these limitations is to 
-  2. enumerate all possible circuit and remove the undesirable ones. This enumeration approach, however, is time- and space-consuming for small circuits (up to about 5 gates), and intractable for circuits with as few as six gates. 
+  2. enumerate all possible circuit then remove the undesirable ones. This enumeration approach, however, is time- and space-consuming for small circuits (up to about 5 gates), and intractable for circuits with as few as six gates. 
 
-`rysy_dl` balances the two approaches. The circuit generator enumerates enough circuits to produce a sufficiently large library with a reasonable distribution (and can do so in a few hours on a personal device while requiring the storage of at most a few gigabytes of data). Users then choose a reasonably sized (< 1MB) random subset of this resulting database and include it with the PrarieLearn question.
+`rysy_dl` balances the two approaches. The circuit generator enumerates enough circuits to produce a sufficiently large database with a reasonable distribution in a timely manner.[^generation-cost] Users then apply filters to the database and select randomly from among circuits that pass the filters.
 
+Circuits can either be chosen in an "online" manner --- one at a time as each exercise instance is instantiated --- or "offline" manner --- where a smaller question-specific database of circuits is created for each exercise.  We choose the offline approach when using PrairieLearn because (1) it keeps the large (200MB) .sqlite file out of the course's git repo, and (2) it reduces the work that must be done by the PrairieLearn servers each time a student requests a new question instance. (The pre-generated, per-question databases contain only desirable circuits, so there is no need for filtering when generating a new question instance.)
 
-Our high-level approach is to conceptually enumerate all possible circuits, then filter 
+### Incomplete Enumeration
+
+Our high-level approach is to _conceptually_ enumerate all possible circuits, then filter 
 out the ones that are not desirable. Defining the filters that identify 
-undesirable circuits is much more straightforward than developing algorithms that randomly generate desirable circuits. Enumerating all the circuits ensures that each underlying structure (i.e., directed acyclic graph) is represented proportionally.
+undesirable circuits is much more straightforward than developing algorithms that randomly generate desirable circuits. 
 
-Of course, it is not tractable to enumerate all possible circuits
+Enumerating all the circuits ensures that each underlying structure (i.e., directed acyclic graph) is represented proportionally; however, it is, of course, not tractable to enumerate all possible circuits
 (at least for more than 3 or 4 inputs and gates). Therefore, `rysy_dl`'s generator does not actually generate every possible circuit, but instead applies filters at several levels to prune entire groups of potential circuits that are highly unlikely to be desirable for exercises. Running the circuit generator produces 
 a large but manageable database of circuits that can then be queried  for circuits
 that have the specific properties needed for a given question.  
 
-`rysy_dl` supports both offline and online question generation.
-
-_Offline_ question generation means generating questions ahead of time --- for example, preparing a pencil-and-paper exams. Offline generation algorithms typically run on personal machines, or in other environments where there are not tight time and space limits. In such environments instructors can maintain a somewhat large (100s of MB) database and generate questions by randomly choosing a circuit from the database that passes a set of filters. Because this process is run offline, it is reasonable to randomly select circuits from the database until one that meets the criteria
-set for the problem being generated.
-
-_Online_ question generation is when an online assessment platform, such as PrairieLearn, runs code 
-to generate questions on the fly when a student begins an assessment. The challenge in this case is to make sure that (a) the database 
-is small enough to be acceptable to the assessment platform [^db-and-pl], and 
-(b) the percentage of circuits that pass the filters is large enough that selecting an acceptable circuit can be done quickly (e.g., does not require too many repeated draws).
-
-`rysy_dl` address these online generation challenges by running the filters offline to produce a fixed database of circuits for each question.
-Each entry in the database is about 100 bytes, so a database of 10,000 circuits is only about 1MB. Storing 1MB for each of a dozen or so questions meets PrairieLearn's expected resource usage whereas uploading a single multi-GB database does not. In addition, these pre-generated, per-question databases contain only desirable circuits, so there is no need for further filtering at run time and only minimal need for additional  processing.
 
 ## High-Level Workflow
 
-  1. Instal `rysy_dl` and [`nauty`](https://pallini.di.uniroma1.it/) (needed by the circuit generator)
-  2. Run `circuit-generator` to generate a large, local database of circuits
+  1. Install `rysy_dl` and [`nauty`](https://pallini.di.uniroma1.it/) (needed by the circuit generator)
+  2. Run `rysy_dl generate-dbs` to generate a large, local database of circuits
   3. Define filters for each question. (One common filter is to ensure each circuit has a mix of gates.)
   4. Write question generation code that applies the filters, randomly selects a passing circuit, and 
      inserts it into the question. (The filters can be applied either online or offline.)
@@ -112,9 +103,9 @@ Run `rysy_dl generate-dbs --list` to see a list of pre-defined circuit databases
 Run `rysy_dl generate-dbs name-of-db` to generate one.
 
 By default, databases will be placed in `$HOME/.rysy_dl/db`. 
-You can set `RYSY_DB_DEFAULT_DIR` to specify a different default.
+You can set `RYSY_DL_DB_DIR` to specify a different default.
 
-See [generate_dbs] for more details and options.
+See [generate_dbs](docs/generate_dbs.md) for more details and options.
 
 
 # _STOP HERE_
@@ -233,5 +224,7 @@ MIT -- see [LICENSE](LICENSE).
 
 [^ask-me-another]: An "ask-me-another" exercise is a practice question that students can repeat as often as they like, 
     getting a new, randomly generated variant (here, a different circuit) each time.
+
+[^generation-cost]: A few hours on a personal device while requiring the storage of at most a few gigabytes of data.
 
 [^db-and-pl]: The main challenge with PrairieLearn is that course content is stored in a git repo. Placing a huge database file in a git repo is wasteful because git is optimized for storing and managing versions of text files. In addition, most course content in PrairieLearn is only a few tens of MB. Including a database that is hundreds, or thousands of GB would mean the course would require far more storage resources that are typically budgeted for a single course. 

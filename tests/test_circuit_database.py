@@ -726,7 +726,7 @@ def test_select_circuits_rejects_bad_sampling_arguments(many_path, tmp_path, kwa
     assert not dest.exists()
 
 
-# ── test build_question_db ────────────────────────────────────────────────────────────────────
+# ── test selected_circuits_db ───────────────────────────────────────────────────────────────
 
 @pytest.fixture
 def question_dir(tmp_path):
@@ -740,53 +740,112 @@ def _even_inputs(netlist):
     return sum(1 for _, gate in netlist.nodes(data='gate') if gate == 'src') % 2 == 0
 
 
-def test_build_question_db_writes_named_database_next_to_script(source_path, question_dir):
-    script = str(question_dir / "build_circuits.py")
+def test_selected_circuits_db_combines_selections(source_path, many_path, question_dir, capsys):
+    with circuit_database.selected_circuits_db(question_dir / 'quiz.sqlite') as db:
+        db.add_selected(source=source_path, num_inputs=3)
+        counts = db.add_selected([_even_inputs], source=many_path, num_inputs=(6, 9))
 
-    counts = circuit_database.build_question_db(script, 'g3', source=source_path, num_inputs=(3, 4))
-
-    assert counts == (2, 2, 2)
-    assert os.listdir(question_dir) == ["g3.sqlite"]
-    assert _num_inputs_in(str(question_dir / "g3.sqlite")) == [3, 4]
-
-
-def test_build_question_db_accepts_a_directory_and_a_name_ending_in_sqlite(source_path, question_dir):
-    circuit_database.build_question_db(str(question_dir), 'g5.sqlite', source=source_path, num_inputs=5)
-
-    assert os.listdir(question_dir) == ["g5.sqlite"]
-    assert _num_inputs_in(str(question_dir / "g5.sqlite")) == [5]
+    assert counts.num_selected == 2
+    assert os.listdir(question_dir) == ["quiz.sqlite"]
+    assert _num_inputs_in(str(question_dir / "quiz.sqlite")) == [3, 6, 8]
+    assert "Built quiz.sqlite: 3 circuits, 3 distinct truth tables" in capsys.readouterr().out
 
 
-def test_build_question_db_applies_netlist_filters(many_path, question_dir):
-    circuit_database.build_question_db(str(question_dir), 'even', [_even_inputs], source=many_path,
-                                       num_inputs=(2, 9))
+def test_selected_circuits_db_counts_distinct_truth_tables(source_path, question_dir, capsys):
+    with circuit_database.selected_circuits_db(str(question_dir / 'same.sqlite')) as db:
+        db.add_selected(source=source_path, num_inputs=3)
+        db.add_selected(source=source_path, num_inputs=3)
 
-    assert _num_inputs_in(str(question_dir / "even.sqlite")) == [2, 4, 6, 8]
-
-
-def test_build_question_db_replaces_an_existing_database(source_path, question_dir):
-    dest = str(question_dir / "g.sqlite")
-    circuit_database.build_question_db(str(question_dir), 'g', source=source_path, num_inputs=(2, 3))
-    circuit_database.build_question_db(str(question_dir), 'g', source=source_path, num_inputs=(2, 3))
-    assert _num_inputs_in(dest) == [2, 3]
-
-    circuit_database.build_question_db(str(question_dir), 'g', source=source_path, num_inputs=5)
-    assert _num_inputs_in(dest) == [5]
+    assert "2 circuits, 1 distinct truth table\n" in capsys.readouterr().out
 
 
-def test_build_question_db_rebuilds_the_same_sample_by_default(many_path, question_dir):
-    dest = str(question_dir / "s.sqlite")
-    circuit_database.build_question_db(str(question_dir), 's', source=many_path, max_circuits=5)
-    first = _num_inputs_in(dest)
-    circuit_database.build_question_db(str(question_dir), 's', source=many_path, max_circuits=5)
+def test_selected_circuits_db_does_not_count_truth_tables_of_large_circuits(many_path, question_dir, capsys):
+    with circuit_database.selected_circuits_db(str(question_dir / 'large.sqlite')) as db:
+        db.add_selected(source=many_path, num_inputs=(3, 21))
+
+    assert "Built large.sqlite: 19 circuits\n" in capsys.readouterr().out
+
+
+def test_selected_circuits_db_replaces_an_existing_database(source_path, question_dir):
+    for num_inputs in (3, 5):
+        with circuit_database.selected_circuits_db(str(question_dir / 'g.sqlite')) as db:
+            db.add_selected(source=source_path, num_inputs=num_inputs)
+
+    assert _num_inputs_in(str(question_dir / "g.sqlite")) == [5]
+
+
+def test_selected_circuits_db_num_circuits_is_exact_and_repeatable(many_path, question_dir):
+    def build():
+        with circuit_database.selected_circuits_db(str(question_dir / 's.sqlite')) as db:
+            db.add_selected(source=many_path, num_circuits=5)
+        return _num_inputs_in(str(question_dir / "s.sqlite"))
+
+    first = build()
 
     assert len(first) == 5
-    assert _num_inputs_in(dest) == first
+    assert build() == first
 
 
-def test_build_question_db_seed_chooses_a_different_sample(many_path, question_dir):
+@pytest.mark.parametrize("kwargs, message", [
+    ({'num_inputs': (3, 4), 'num_circuits': 3}, r"only 2 circuits .* fewer than num_circuits \(3\)"),
+    ({'num_inputs': 99}, "only 0 circuits"),
+    ({'num_circuits': 0}, "num_circuits must be at least 1"),
+    ({'no_such_column': 1}, "no_such_column"),
+])
+def test_selected_circuits_db_failure_keeps_the_old_database(kwargs, message, source_path, question_dir):
+    dest = question_dir / "g.sqlite"
+    with circuit_database.selected_circuits_db(str(question_dir / 'g.sqlite')) as db:
+        db.add_selected(source=source_path, num_inputs=5)
+    before = dest.read_bytes()
+
+    with pytest.raises((ValueError, TypeError), match=message):
+        with circuit_database.selected_circuits_db(str(question_dir / 'g.sqlite')) as db:
+            db.add_selected(source=source_path, num_inputs=3)
+            db.add_selected(source=source_path, **kwargs)
+
+    assert dest.read_bytes() == before
+    assert os.listdir(question_dir) == ["g.sqlite"]
+
+
+def test_selected_circuits_db_empty_block_is_an_error(question_dir):
+    with pytest.raises(ValueError, match="nothing was added"):
+        with circuit_database.selected_circuits_db(str(question_dir / 'g.sqlite')):
+            pass
+
+    assert os.listdir(question_dir) == []
+
+
+def test_selected_circuits_db_refuses_to_replace_its_source(source_path):
+    before = open(source_path, 'rb').read()
+
+    with pytest.raises(ValueError, match="would replace the source"):
+        with circuit_database.selected_circuits_db(source_path) as db:
+            db.add_selected(source=source_path)
+
+    assert open(source_path, 'rb').read() == before
+
+
+def test_selected_circuits_db_rejects_a_directory(question_dir):
+    with pytest.raises(ValueError, match="is a directory"):
+        with circuit_database.selected_circuits_db(str(question_dir)):
+            pass
+
+
+def test_selected_circuits_db_records_each_selection(source_path, question_dir):
+    with circuit_database.selected_circuits_db(question_dir / 'g.sqlite') as db:
+        db.add_selected(source=source_path, num_inputs=3)
+        db.add_selected(source=source_path, num_inputs=4)
+
+    with CircuitDatabase(str(question_dir / "g.sqlite"), read_only=True) as db:
+        history = db.build_history()
+    assert [build['tool'] for build in history] == ['selected_circuits_db'] * 2
+    assert [build['settings']['column_filters'] for build in history] == [{'num_inputs': 3}, {'num_inputs': 4}]
+
+
+def test_selected_circuits_db_seed_chooses_a_different_sample(many_path, question_dir):
     def sample(seed):
-        circuit_database.build_question_db(str(question_dir), 's', source=many_path, max_circuits=5, seed=seed)
+        with circuit_database.selected_circuits_db(str(question_dir / 's.sqlite')) as db:
+            db.add_selected(source=many_path, num_circuits=5, seed=seed)
         return _num_inputs_in(str(question_dir / "s.sqlite"))
 
     default = sample(0)
@@ -794,86 +853,18 @@ def test_build_question_db_seed_chooses_a_different_sample(many_path, question_d
     assert any(sample(seed) != default for seed in range(1, 6))
 
 
-def test_build_question_db_min_circuits_met(source_path, question_dir):
-    counts = circuit_database.build_question_db(str(question_dir), 'g', source=source_path,
-                                                num_inputs=(2, 4), min_circuits=3)
-
-    assert counts.num_selected == 3
-    assert (question_dir / "g.sqlite").exists()
-
-
-def test_build_question_db_too_few_circuits_leaves_no_database(source_path, question_dir):
-    circuit_database.build_question_db(str(question_dir), 'g', source=source_path)   # an older build
-
-    with pytest.raises(ValueError, match=r"only 2 circuits pass .* min_circuits \(3\)"):
-        circuit_database.build_question_db(str(question_dir), 'g', source=source_path,
-                                           num_inputs=(2, 3), min_circuits=3)
-
-    assert os.listdir(question_dir) == []
-
-
-def test_build_question_db_too_few_with_max_circuits_leaves_no_database(many_path, question_dir):
-    with pytest.raises(ValueError, match="min_circuits"):
-        circuit_database.build_question_db(str(question_dir), 's', [_even_inputs], source=many_path,
-                                           max_circuits=10, min_circuits=5, num_inputs=(2, 7))
-
-    assert os.listdir(question_dir) == []
-
-
-def test_build_question_db_failed_build_removes_older_database(source_path, question_dir):
-    circuit_database.build_question_db(str(question_dir), 'g', source=source_path)
-
-    with pytest.raises(ValueError, match="num_wires"):
-        circuit_database.build_question_db(str(question_dir), 'g', source=source_path, num_wires=3)
-
-    assert os.listdir(question_dir) == []
-
-
-def test_build_question_db_interrupted_build_leaves_no_partial_database(source_path, question_dir):
+def test_selected_circuits_db_interrupted_build_leaves_no_partial_database(source_path, question_dir):
     def interrupt(netlist):
         raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
-        circuit_database.build_question_db(str(question_dir), 'g', [interrupt], source=source_path)
+        with circuit_database.selected_circuits_db(str(question_dir / 'g.sqlite')) as db:
+            db.add_selected([interrupt], source=source_path)
 
     assert os.listdir(question_dir) == []
 
 
-def test_build_question_db_rejects_min_circuits_above_max_circuits(many_path, question_dir):
-    with pytest.raises(ValueError, match="more than max_circuits"):
-        circuit_database.build_question_db(str(question_dir), 's', source=many_path,
-                                           max_circuits=5, min_circuits=6)
-
-    assert os.listdir(question_dir) == []
-
-
-@pytest.mark.parametrize("name", ["", "sub/g3", os.path.join("sub", "g3")])
-def test_build_question_db_rejects_names_with_directories(source_path, question_dir, name):
-    with pytest.raises(ValueError, match="plain file name"):
-        circuit_database.build_question_db(str(question_dir), name, source=source_path)
-
-    assert os.listdir(question_dir) == []
-
-
-def test_build_question_db_never_replaces_its_source(source_path):
-    # source_path is circuits.sqlite in tmp_path, so 'circuits' in that directory names it.
-    with pytest.raises(ValueError, match="would replace the source"):
-        circuit_database.build_question_db(os.path.dirname(source_path), 'circuits', source=source_path)
-
-    assert _num_inputs_in(source_path) == [2, 3, 4, 5]
-
-
-def test_build_question_db_prints_a_summary(source_path, many_path, question_dir, capsys):
-    circuit_database.build_question_db(str(question_dir), 'one', source=source_path, num_inputs=2)
-    circuit_database.build_question_db(str(question_dir), 'sample', source=many_path, max_circuits=4)
-
-    assert capsys.readouterr().out.splitlines() == [
-        "Built one.sqlite: 1 circuit (every one that passes the filters)",
-        "Built sample.sqlite: 4 circuits (a random sample; 20 match the column filters)",
-    ]
-
-
-def test_build_question_db_is_exported_from_the_package():
+def test_selected_circuits_db_is_exported_from_the_package():
     import rysy_dl
 
-    assert rysy_dl.build_question_db is circuit_database.build_question_db
+    assert rysy_dl.selected_circuits_db is circuit_database.selected_circuits_db

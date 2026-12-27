@@ -47,7 +47,7 @@ def _write_recipe(folder, name, text="# A small test database.\nnum_inputs: 2\nn
 # ── the recipes themselves ────────────────────────────────────────────────────────────────────
 
 def test_recipes_ship_for_the_builtin_and_standard_databases():
-    assert 'builtin_concrete_circuits_n4-8' in STANDARD
+    assert 'builtin_gv1_g2-4' in STANDARD
     assert 'builtin_circuit_templates_n3-8' in STANDARD
     assert NOT_SHIPPED
 
@@ -72,12 +72,12 @@ def test_every_standard_recipe_is_a_valid_generate_circuits_config(name, tmp_pat
 
 
 def test_default_database_recipe_matches_how_it_was_built(tmp_path, runs):
-    recipe = db_names.standard_recipes()['builtin_concrete_circuits_n4-8']
+    recipe = db_names.standard_recipes()['builtin_gv1_g2-4']
 
     cli.main(['generate-circuits', '--config', str(recipe), str(tmp_path / 'out.sqlite')])
 
     options = runs[0]
-    assert (options['num_sources'], options['num_gates'], options['max_nodes']) == ((2, 4), (2, 4), 8)
+    assert (options['num_sources'], options['num_gates']) == ((2, 4), (2, 4))   # so at most 8 nodes
     assert (options['gate_assignment'], options['not_gates'], options['output_connections']) == ('all', 'all', 'any')
     assert options['max_extra_edges'] == 7
     assert options['circuit_filters'] is not None          # reject_redundant_inputs
@@ -101,6 +101,23 @@ def test_builds_several_databases_in_order(user_dir, no_package_dbs, runs):
     cli.main(['generate-dbs'] + NOT_SHIPPED)
 
     assert [Path(run['db'].db_path).name for run in runs] == [f'{name}.sqlite' for name in NOT_SHIPPED]
+
+
+def test_all_builds_every_standard_database_but_not_shipped_or_user_ones(user_dir, no_package_dbs, runs):
+    _write_recipe(user_dir, 'mine')
+
+    cli.main(['generate-dbs', '--all'])
+
+    assert [Path(run['db'].db_path).name for run in runs] == [f'{name}.sqlite' for name in NOT_SHIPPED]
+    assert all(Path(run['db'].db_path).parent == user_dir for run in runs)
+
+
+def test_all_with_names_is_an_error(runs, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(['generate-dbs', '--all', 'circuit_templates_n3-9'])
+
+    assert runs == []
+    assert 'not both' in capsys.readouterr().err
 
 
 def test_passes_workers_and_if_exists_on(user_dir, runs):
@@ -149,7 +166,7 @@ def test_unknown_name_stops_before_building_anything(user_dir, runs, capsys):
 
 def test_refuses_to_build_a_database_that_ships(runs, capsys):
     with pytest.raises(SystemExit):
-        cli.main(['generate-dbs', 'builtin_concrete_circuits_n4-8'])
+        cli.main(['generate-dbs', 'builtin_gv1_g2-4'])
 
     assert runs == []
     assert 'generate_builtin_dbs.sh' in capsys.readouterr().err
@@ -196,10 +213,10 @@ def test_list_shows_every_kind_of_recipe(user_dir, no_package_dbs, capsys):
     yours, shipped = rest.split('Databases that ship with rysy_dl', 1)
     assert all(name in standard for name in NOT_SHIPPED)
     assert 'not built yet' in standard
-    assert 'mine\n      A small test database.' in yours
+    assert '    mine\n        A small test database.\n' in yours
     assert f"built: {user_dir / 'mine.sqlite'}" in yours
     assert "can't be used" in yours
-    assert 'builtin_concrete_circuits_n4-8' in shipped
+    assert 'builtin_gv1_g2-4' in shipped
 
 
 def test_list_with_no_user_recipes(capsys):
@@ -208,7 +225,7 @@ def test_list_with_no_user_recipes(capsys):
     assert '(none)' in capsys.readouterr().out
 
 
-@pytest.mark.parametrize('name', ['builtin_concrete_circuits_n4-8', 'circuit_templates_n3-9'])
+@pytest.mark.parametrize('name', ['builtin_gv1_g2-4', 'circuit_templates_n3-9'])
 def test_show_prints_a_recipe(name, capsys):
     cli.main(['generate-dbs', '--show', name])
 

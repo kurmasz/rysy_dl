@@ -280,12 +280,46 @@ def cmd_generate_circuits(args):
     # Timed from here, so time spent answering the insert/overwrite prompt isn't counted.
     start = time.perf_counter()
     with circuit_database.CircuitDatabase(args.db_name) as db:
-        _run_generate(db=db, **run_options)
-    message = f"Finished in {_format_duration(time.perf_counter() - start)}"
+        build_id = db.start_build('generate-circuits', _generate_settings(args, run_options),
+                                  recipe=_read_recipe(args.config))
+        total = _run_generate(db=db, **run_options)
+        elapsed = time.perf_counter() - start
+        db.finish_build(build_id, total, run_seconds=round(elapsed, 1))
+    message = f"Finished in {_format_duration(elapsed)}"
     db_path = resolve_db_path(args.db_name)
     if os.path.exists(db_path):   # measured after closing, so everything has been written
         message += f"; {db_path} is {_format_size(os.path.getsize(db_path))}"
     print(message)
+
+
+# The generate-circuits settings a database's build record keeps: the ones that decide which
+# circuits it holds, plus workers (to make sense of the run time). Display and file options are left out.
+_RECORDED_GENERATE_SETTINGS = (
+    'num_inputs', 'num_gates', 'max_nodes', 'max_edges', 'max_extra_edges', 'min_fan_in', 'max_fan_in',
+    'min_fan_out', 'max_fan_out', 'gate_assignment', 'not_gates', 'output_connections',
+    'reject_redundant_inputs', 'workers',
+)
+
+
+def _generate_settings(args, run_options):
+    """The settings a generate-circuits build record keeps (see `_RECORDED_GENERATE_SETTINGS`), with
+    the circuit filters that ran and the config file's name, if one was used."""
+    settings = {name: getattr(args, name) for name in _RECORDED_GENERATE_SETTINGS}
+    filters = run_options['circuit_filters']
+    if filters is None:   # generate_circuits' own choice; see its circuit_filters parameter
+        filters = DEFAULT_ALL_GATE_ASSIGNMENT_FILTERS if args.gate_assignment == 'all' else ()
+    settings['circuit_filters'] = [f.__name__ for f in filters]
+    if args.config is not None:
+        settings['config'] = os.path.basename(args.config)
+    return settings
+
+
+def _read_recipe(config_path):
+    """The text of the config file, to keep in the build record, or None if there isn't one."""
+    if config_path is None:
+        return None
+    with open(config_path, encoding='utf-8') as f:
+        return f.read()
 
 
 def _format_duration(seconds):
@@ -346,8 +380,10 @@ def _prepare_output_db(db_name, if_exists):
 
 
 def _run_generate(**options):
+    """Run `generate_circuits_in_ranges`, reporting nauty and setting problems as errors.
+    Returns how many circuits it generated."""
     try:
-        generate_circuits_in_ranges(**options)
+        return generate_circuits_in_ranges(**options)
     except (NotADirectoryError, FileNotFoundError, PermissionError) as e:
         print(f"Error: nauty setup problem: {e}", file=sys.stderr)
         sys.exit(1)
@@ -520,21 +556,27 @@ def cmd_generate_dbs(args):
         return
     if args.show is not None:
         try:
-            print(db_names.find_recipe(args.show).read_text(), end='')
+            print(db_names.find_recipe(args.show)[1].read_text(), end='')
         except db_names.RecipeError as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
         return
-    if not args.names:
-        print("Error: name the databases to build (see --list for the recipes)", file=sys.stderr)
+    if args.all:
+        if args.names:
+            print("Error: give either names or --all, not both", file=sys.stderr)
+            sys.exit(1)
+        names = [name for name in db_names.standard_recipes() if not name.startswith(db_names.BUILTIN_PREFIX)]
+    else:
+        names = args.names
+    if not names:
+        print("Error: name the databases to build, or use --all (see --list for the recipes)", file=sys.stderr)
         sys.exit(1)
 
     # Check every name before building any, so a typo in the last name doesn't stop a long run late.
     recipes = []
-    for text in args.names:
-        name = db_names.recipe_name(text)
+    for text in names:
         try:
-            recipe = db_names.find_recipe(name)
+            name, recipe = db_names.find_recipe(text)
         except db_names.RecipeError as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
@@ -559,38 +601,126 @@ def cmd_generate_dbs(args):
 def _recipe_summary(path):
     """A recipe's first comment line, which describes the database it builds."""
     for line in path.read_text().splitlines():
-        line = line.strip()
-        if line.startswith('#'):
-            return line.lstrip('#').strip()
-        if line:
+        text = line.strip().lstrip('#').strip()
+        if line.strip().startswith('#'):
+            return text
+        if line.strip() and not line.strip().startswith('#'):
             break
     return ''
 
 
 def _list_recipes():
-    def show(name, path, problem=None):
+    """Print every recipe: its name, then what its database holds and whether it has been built,
+    indented below it, with a blank line after each."""
+    def show(name, path, status):
+        print(f"    {name}")
+        print(f"        {_recipe_summary(path)}")
+        if status:
+            print(f"        {status}")
+        print()
+
+    def built(name):
         db_path = resolve_db_path(f"@{name}.sqlite")
-        status = f"built: {db_path}" if os.path.exists(db_path) else "not built yet"
-        print(f"  {name}\n      {_recipe_summary(path)}")
-        print(f"      {problem if problem else status}")
+        return f"built: {db_path}" if os.path.exists(db_path) else "not built yet"
 
     standard = db_names.standard_recipes()
     shipped = {name: path for name, path in standard.items() if name.startswith(db_names.BUILTIN_PREFIX)}
     print(f"Standard databases (recipes in {db_names.RECIPE_DIR}):")
     for name, path in standard.items():
         if name not in shipped:
-            show(name, path)
+            show(name, path, built(name))
     user = db_names.user_recipes()
     print(f"Your databases (recipes in {db_names.user_db_dir()}):")
     if not user:
-        print("  (none)")
+        print("    (none)\n")
     for name, path in user.items():
         problem = db_names.recipe_problem(name)
-        show(name, path, problem and f"can't be used: {problem}. Rename it.")
+        show(name, path, f"can't be used: {problem}. Rename it." if problem else built(name))
     print("Databases that ship with rysy_dl (recipes shown for reference; not built here):")
     for name, path in shipped.items():
-        print(f"  {name}\n      {_recipe_summary(path)}")
-    print("Build one with: rysy_dl generate-dbs NAME. See a recipe with: rysy_dl generate-dbs --show NAME")
+        show(name, path, None)
+    print("Build one with: rysy_dl generate-dbs NAME, or every standard one with --all. "
+          "See a recipe with: rysy_dl generate-dbs --show NAME")
+
+
+def cmd_db_info(args):
+    for i, name in enumerate(args.db_names or [None]):
+        if i:
+            print()
+        try:
+            with circuit_database.CircuitDatabase(name, read_only=True) as db:
+                path, sizes, history = db.db_path, db.count_by_size(), db.build_history()
+        except (FileNotFoundError, ValueError) as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
+        total = sum(count for _, _, count in sizes)
+        print(f"{path} ({_format_size(os.path.getsize(path))}): {total:,} circuit" + ("" if total == 1 else "s"))
+        if sizes:
+            print("    inputs  gates  circuits")
+            for num_inputs, num_gates, count in sizes:
+                print(f"    {num_inputs:6}  {num_gates:5}  {count:8,}")
+        print()
+        if history:
+            print("How it was built:")
+            for line in _build_history_lines(history, indent="  "):
+                print(line)
+        else:
+            print("No build history recorded (it was built before rysy_dl kept one, or other than by "
+                  "generate-circuits, select_circuits, or selected_circuits_db).")
+
+
+def _build_history_lines(history, indent):
+    """The lines `db-info` prints for a database's build history (see
+    `CircuitDatabase.build_history`), including the history of any database it was selected from."""
+    lines = []
+    for number, build in enumerate(history, start=1):
+        when = _format_time(build['started'])
+        if build['finished'] is None:
+            outcome = "did not finish"
+        else:
+            added = build['circuits_added']
+            outcome = "finished" if added is None else f"added {added:,} circuit" + ("" if added == 1 else "s")
+            if build['run_seconds'] is not None:
+                outcome += f" in {_format_duration(build['run_seconds'])}"
+        lines.append(f"{indent}{number}. {build['tool']}, {when}, rysy_dl {build['rysy_dl_version']}: {outcome}")
+        inner = indent + "   "
+        settings = build['settings']
+        for key, value in settings.items():
+            if key not in ('source_history', 'config'):
+                lines.append(f"{inner}{key}: {_format_setting(value)}")
+        for key, value in (build['results'] or {}).items():
+            lines.append(f"{inner}{key}: {_format_setting(value)}")
+        if build['recipe'] is not None:
+            lines.append(f"{inner}recipe" + (f" ({settings['config']})" if 'config' in settings else "") + ":")
+            lines.extend(f"{inner}  | {line}".rstrip() for line in build['recipe'].splitlines())
+        if 'source_history' in settings:
+            if settings['source_history']:
+                lines.append(f"{inner}How {settings['source']} was built:")
+                lines.extend(_build_history_lines(settings['source_history'], inner + "  "))
+            else:
+                lines.append(f"{inner}No build history recorded for {settings['source']}.")
+    return lines
+
+
+def _format_time(iso_time):
+    """'2026-12-14 15:02' from a build record's ISO 8601 time."""
+    return iso_time[:16].replace('T', ' ')
+
+
+def _format_setting(value):
+    """A build setting as db-info shows it: a range [A, B] as 'A-B' (or 'A' if they're equal), a
+    list as comma-separated items, a dict as 'key=value' pairs, None as 'none'."""
+    if value is None:
+        return "none"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        if len(value) == 2 and all(isinstance(v, int) and not isinstance(v, bool) for v in value):
+            return str(value[0]) if value[0] == value[1] else f"{value[0]}-{value[1]}"
+        return ", ".join(_format_setting(v) for v in value) if value else "none"
+    if isinstance(value, dict):
+        return ", ".join(f"{k}={_format_setting(v)}" for k, v in value.items()) if value else "none"
+    return str(value)
 
 
 def cmd_upgrade_db(args):
@@ -745,6 +875,14 @@ def build_parser():
                                     'prompted interactively.')
     select_parser.set_defaults(func=cmd_select_circuits)
 
+    info_parser = subparsers.add_parser(
+        'db-info', help='Show what circuit databases hold and how they were built')
+    info_parser.add_argument('db_names', nargs='*', metavar='db_name',
+                             help='Path to a circuit database; "@name.sqlite" names a database in '
+                                  'rysy_dl\'s own folder or in RYSY_DL_DB_DIR (default ~/.rysy_dl/db). '
+                                  'Defaults to the database packaged with rysy_dl.')
+    info_parser.set_defaults(func=cmd_db_info)
+
     upgrade_parser = subparsers.add_parser('upgrade-db', help='Update circuit databases to the current schema, in place')
     upgrade_parser.add_argument('db_names', nargs='+', metavar='db_name',
                                  help='Path to a sqlite database of circuits. Databases that are already '
@@ -760,6 +898,9 @@ def build_parser():
                     'same folder as your databases.')
     dbs_parser.add_argument('names', nargs='*', metavar='NAME',
                             help='Databases to build, e.g. circuit_templates_n3-9 (or @circuit_templates_n3-9.sqlite)')
+    dbs_parser.add_argument('--all', action='store_true',
+                            help='Build every standard database (not your own, and not the ones that ship with '
+                                 'rysy_dl)')
     dbs_parser.add_argument('--list', action='store_true',
                             help='List the recipes and whether each database has been built')
     dbs_parser.add_argument('--show', metavar='NAME', default=None,

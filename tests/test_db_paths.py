@@ -1,14 +1,17 @@
 """Where '@name' database names point: rysy_dl's own folder, then RYSY_DL_DB_DIR or ~/.rysy_dl/db."""
 
 import os
+import re
 import sqlite3
 from pathlib import Path
 
 import pytest
 
+import rysy_dl
 from rysy_dl import circuit_database, cli
+from rysy_dl import db as db_names
 from rysy_dl.circuit_database import CircuitDatabase
-from rysy_dl.db import DB_DIR, DEFAULT_DB_PATH, db_not_found_message, resolve_db_path, user_db_dir
+from rysy_dl.db import DB_DIR, DEFAULT_DB_PATH, builtin_names, db_not_found_message, resolve_db_path, user_db_dir
 
 PACKAGED_NAME = DEFAULT_DB_PATH.name
 
@@ -122,10 +125,45 @@ def test_shared_build_script_finds_its_source_in_the_user_folder(user_dir, tmp_p
     question = tmp_path / 'question'
     question.mkdir()
 
-    counts = circuit_database.build_question_db(str(question / 'build_circuits.py'), 'q', source='@big.sqlite')
+    with circuit_database.selected_circuits_db(question / 'q.sqlite') as db:
+        counts = db.add_selected(source='@big.sqlite')
 
     assert counts.num_selected == 1
     assert (question / 'q.sqlite').exists()
+
+
+def test_selected_circuits_db_builds_an_at_database_in_the_user_folder(user_dir):
+    with circuit_database.selected_circuits_db('@mine.sqlite') as db:
+        db.add_selected(num_inputs=2, num_gates_core=2)
+
+    assert os.listdir(user_dir) == ['mine.sqlite']
+
+
+def test_selected_circuits_db_refuses_a_builtin_name():
+    with pytest.raises(ValueError, match='reserved'):
+        with circuit_database.selected_circuits_db('@builtin_mine.sqlite'):
+            pass
+
+
+# ── here ──────────────────────────────────────────────────────────────────────────────────────
+
+def test_here_is_the_folder_of_the_calling_file_not_the_current_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    assert rysy_dl.here('q.sqlite') == str(Path(__file__).resolve().parent / 'q.sqlite')
+
+
+def test_here_in_an_imported_module_is_that_modules_folder(tmp_path):
+    path = tmp_path / 'helper.py'
+    namespace = {'__file__': str(path)}
+    exec("from rysy_dl import here\nresult = here('q.sqlite')", namespace)
+
+    assert namespace['result'] == str(tmp_path / 'q.sqlite')
+
+
+def test_here_without_a_file_says_to_give_a_path():
+    with pytest.raises(RuntimeError, match='give the path instead'):
+        exec("from rysy_dl import here\nhere('q.sqlite')", {})
 
 
 # ── missing '@' databases ─────────────────────────────────────────────────────────────────────
@@ -213,7 +251,7 @@ def test_builtin_name_never_points_into_the_user_folder(user_dir):
     assert resolve_db_path('@builtin_mine.sqlite') == DB_DIR / 'builtin_mine.sqlite'
     with pytest.raises(FileNotFoundError) as error:
         CircuitDatabase('@builtin_mine.sqlite')
-    assert '@builtin_concrete_circuits_n4-8.sqlite' in str(error.value)   # lists what does ship
+    assert f'@{DEFAULT_DB_PATH.name}' in str(error.value)   # lists what does ship
 
 
 @pytest.mark.parametrize('name', ['@builtin_new.sqlite', '@' + PACKAGED_NAME])
@@ -260,8 +298,17 @@ def test_builtin_database_opens_read_only_by_default():
             db.add(next(db.iterate())['netlist'])
 
 
-def test_old_name_of_a_shipped_database_suggests_the_new_one():
-    old_name = '@' + PACKAGED_NAME.removeprefix('builtin_')
-
-    with pytest.raises(FileNotFoundError, match=r'Did you mean @builtin_concrete_circuits_n4-8\.sqlite\?'):
+@pytest.mark.parametrize('old_name, new_name', [
+    ('@concrete_circuits_n4-8.sqlite', 'builtin_gv1_g2-4.sqlite'),
+    ('@builtin_concrete_circuits_n4-8.sqlite', 'builtin_gv1_g2-4.sqlite'),
+    ('@builtin_gv1.sqlite', 'builtin_gv1_g2-4.sqlite'),
+    ('@circuit_templates_n3-8.sqlite', 'builtin_circuit_templates_n3-8.sqlite'),
+])
+def test_old_name_of_a_shipped_database_suggests_the_new_one(old_name, new_name):
+    with pytest.raises(FileNotFoundError, match=rf'Did you mean @{re.escape(new_name)}\?'):
         CircuitDatabase(old_name)
+
+
+def test_every_former_name_points_at_a_database_that_ships():
+    shipped = {name[1:] for name in builtin_names()}
+    assert set(db_names.FORMER_NAMES.values()) <= shipped
