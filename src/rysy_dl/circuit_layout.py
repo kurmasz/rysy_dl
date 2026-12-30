@@ -15,6 +15,7 @@ This module is the entry point; the work is done by the phases in
 
 import base64
 import io
+import pathlib
 from collections import Counter
 
 import schemdraw
@@ -139,6 +140,20 @@ def layout_circuit_png(netlist):
     schemdraw.use('matplotlib')
     circuit_diagram = layout_circuit(netlist)
     return io.BytesIO(circuit_diagram.get_imagedata(fmt='png'))
+
+
+def save_circuit_diagram(netlist, path):
+    """Save a drawing of `netlist` to the file `path`, replacing any file already there.
+
+    The extension of `path` chooses the format: .png, .svg, .pdf, .jpg, or any other that matplotlib
+    can write. Prefer .png for screens and .svg or .pdf for print; JPEG tends to blur sharp lines.
+
+    :raises ValueError: if the extension is missing or isn't a supported format. No file is written.
+    """
+    path = pathlib.Path(path)
+    schemdraw.use('matplotlib')
+    image = layout_circuit(netlist).get_imagedata(fmt=path.suffix.lstrip('.').lower())
+    path.write_bytes(image)
 
 
 def layout_circuit_image_url(netlist):

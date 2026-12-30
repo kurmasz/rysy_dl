@@ -13,29 +13,29 @@ The library includes:
 
 It is difficult to randomly generate circuits that are suitable for combinational circuit problems. At a high level there are two main approaches, each with its own shortcomings: 
   1. Simple generation techniques tend to (a) over-sample certain underlying structures and (b) produce "dumb" circuits (e.g., a circuit with an AND gate that has both `X` and `X'` as inputs). One way to avoid these limitations is to 
-  2. enumerate all possible circuit then remove the undesirable ones. This enumeration approach, however, is time- and space-consuming for small circuits (up to about 5 gates), and intractable for circuits with as few as six gates. 
+  2. enumerate all possible circuits then remove the undesirable ones. Defining the filters that identify undesirable circuits is much more straightforward than developing algorithms that randomly generate desirable circuits, however this enumeration approach, however, is time- and space-consuming for small circuits (up to about 5 gates), and intractable for circuits with as few as six gates. 
 
 `rysy_dl` balances the two approaches. The circuit generator enumerates enough circuits to produce a sufficiently large database with a reasonable distribution in a timely manner.[^generation-cost] Users then apply filters to the database and select randomly from among circuits that pass the filters.
 
-Circuits can either be chosen in an "online" manner --- one at a time as each exercise instance is instantiated --- or "offline" manner --- where a smaller question-specific database of circuits is created for each exercise.  We choose the offline approach when using PrairieLearn because (1) it keeps the large (200MB) .sqlite file out of the course's git repo, and (2) it reduces the work that must be done by the PrairieLearn servers each time a student requests a new question instance. (The pre-generated, per-question databases contain only desirable circuits, so there is no need for filtering when generating a new question instance.)
+Circuits can either be chosen in an "online" or "offline" manner:
+    * "Online": one at a time as each exercise instance is instantiated 
+    * "Offline" chosen from a question-specific database of circuits created for each exercise  
+We choose the offline approach when using PrairieLearn because (1) it keeps the large (200MB) `.sqlite` file out of the course's git repo, and (2) it reduces the work that must be done by the PrairieLearn servers each time a student requests a new question instance. (The pre-generated, per-question databases contain only desirable circuits, so there is no need for filtering when generating a new question instance.)
 
 ### Incomplete Enumeration
 
 Our high-level approach is to _conceptually_ enumerate all possible circuits, then filter 
-out the ones that are not desirable. Defining the filters that identify 
-undesirable circuits is much more straightforward than developing algorithms that randomly generate desirable circuits. 
-
-Enumerating all the circuits ensures that each underlying structure (i.e., directed acyclic graph) is represented proportionally; however, it is, of course, not tractable to enumerate all possible circuits
-(at least for more than 3 or 4 inputs and gates). Therefore, `rysy_dl`'s generator does not actually generate every possible circuit, but instead applies filters at several levels to prune entire groups of potential circuits that are highly unlikely to be desirable for exercises. Running the circuit generator produces 
+out the ones that are not desirable. Enumerating all the circuits ensures that each underlying structure (i.e., directed acyclic graph) is represented proportionally; however, it is, of course, not tractable to enumerate all possible circuits
+(at least for more than 3 or 4 inputs and gates). Therefore, `rysy_dl`'s generator does not actually generate _every_ possible circuit, but instead applies filters at several levels to prune groups of potential circuits that are unlikely to be desirable for exercises. Running the circuit generator produces 
 a large but manageable database of circuits that can then be queried  for circuits
 that have the specific properties needed for a given question.  
 
 
 ## High-Level Workflow
 
-  1. Install `rysy_dl` and [`nauty`](https://pallini.di.uniroma1.it/) (needed by the circuit generator)
+  1. Install `rysy_dl` and [`nauty`](https://pallini.di.uniroma1.it/) (needed by the circuit generator).  See [Installation](#installation) below for details.
   2. Run `rysy_dl generate-dbs` to generate a large, local database of circuits
-  3. Define filters for each question. (One common filter is to ensure each circuit has a mix of gates.)
+  3. Choose and/or define filters for each question. (One common filter is to ensure each circuit has a mix of gates.)
   4. Write question generation code that applies the filters, randomly selects a passing circuit, and 
      inserts it into the question. (The filters can be applied either online or offline.)
 
@@ -43,16 +43,12 @@ that have the specific properties needed for a given question.
 ## Database Locations and Names
 
 The pypi package comes with a small (5.1MB) database of circuits that new / potential users can use
-to try out `rysy_dl`. Access this database using the name `@builtin_circuit_templates_n3-8.sqlite`. 
+to try out `rysy_dl`. The package uses this database by default. Users can also request it explicitly using the name `@builtin_gv1_g2-4.sqlite`. 
 
-To avoid the hard-coding of local database names (which can complicate the sharing of questions), 
-`rysy_dl` will look in the directory specified by the `RYSY_DL_DB_DIR` environment variable for 
-databases whose names begin with `@`. If `RYSY_DL_DB_DIR` is not set, the library will look in `$HOME/.rysy_dl/db`.
+The package also comes with several recipes that define for larger databases that users can build and use locally.
 
-`rysy_dl` first looks in the package's own `db` directory for files beginning with `@`. However, every builtin
-database will begin with `builtin_`. Furthermore, `rysy_dl` will raise an error if a user attempts to create
-a database whose name begins with `@builtin_`.
-
+Databases are normally specified by the `.sqlite` file's path. However, if the name is prefixed with `@`, `rysy_dl` will 
+look in `$HOME/.rysy_dl/db`. Users can override this default location by setting the `RYSY_DL_DB_DIR` environment variable.
 
 ## Installation
 
@@ -66,11 +62,9 @@ This installs the `rysy_dl` library along with the `rysy_dl` command-line tool.
 
 (If you prefer to install from source, use `pip install -e path/to/source`)
 
-### Step 2: Install `nauty`
+### Step 2: Install `nauty` (optional)
 
-A circuit's structure can be represented as an acyclic directed grap (DAG). The circuit generator ensures a uniform distribution of 
-circuit structures by using an external tool called [`nauty`](https://pallini.di.uniroma1.it/) 
-to enumerate the underlying DAGs. You must  install `nauty` in order to build your own database of graphs. (You don't need it just to use a previously-created database.)
+A circuit's structure can be represented as an acyclic directed graph (DAG). `rysy_dl` uses an external tool called [`nauty`](https://pallini.di.uniroma1.it/) to enumerate these underlying DAGs. You must  install `nauty` in order to build your own database of circuits. (You need not install `nauty` to use a previously-created database.)
 
 * **macOS:** `brew install nauty`
 * **Debian/Ubuntu:** `sudo apt install nauty` (this installs the programs as `nauty-geng` and `nauty-directg`; `rysy_dl` finds either name)
@@ -90,13 +84,8 @@ to enumerate the underlying DAGs. You must  install `nauty` in order to build yo
 Package managers put the programs on your `PATH`, so no extra setup is needed. If you built `nauty` from source, set `NAUTY` 
 to the build directory (e.g., `export NAUTY=$HOME/nauty2_9_3`), pass `--nauty-dir`, or add the build directory to your `PATH`.
 
-### Step 3: Point `rysy_dl` at `nauty`
 
-If you are planning to build a local database, and if your installation process did not put `geng` and `directg` in your `PATH`, then set `NAUTY` to the directory containing these programs:
-
-`export NAUTY=/path/to/nauty`
-
-### Step 4: Generate a local database
+### Step 3: Generate a local database (optional)
 
 Run `rysy_dl generate-dbs --list` to see a list of pre-defined circuit databases.
 
@@ -108,9 +97,53 @@ You can set `RYSY_DL_DB_DIR` to specify a different default.
 See [generate_dbs](docs/generate_dbs.md) for more details and options.
 
 
-# _STOP HERE_
+## Online Question Generation
 
-## Setup and Testing
+Once you have the desired circuit database set up, simply call `get_random_circuit`, or `get_random_circuit_until` to also apply filters:
+
+```
+import rysy_dl
+from rysy_dl.circuit_filters import balanced_gate_mix, balanced_truth_table
+
+with rysy_dl.CircuitDatabase("@builtin_gv1_g2-4.sqlite", read_only=True) as db:
+      circuit = db.get_random_circuit_until([balanced_gate_mix, balanced_truth_table],
+                                            num_inputs=3, num_gates_core=(3,4),
+                                            max_attempts=1000)
+```
+
+(`get_random_circuit` accepts additional parameters, and you can write your own filters.  See ... for details.)
+
+Once you have a circuit object, you can embed different aspects of that circuit in your question:
+
+* Truth table: `circuit.generate_truth_table(variable_order=['a', 'b', 'c'])`
+* Boolean expression:  `exp = circuit.to_expression(format="latex")`
+* Circuit diagram, saved to a file: `circuit.save_diagram("circuit.png")`. The extension chooses the format (e.g., `.png`, `.svg`, or `.pdf`).
+
+There are many other functions and options available.  See ... for details.
+
+## Offline Question Generation
+
+Generating questions "offline" means preparing a smaller, question-specific database of circuits. Questions can then draw from this smaller database without need for qualifiers and filters.
+
+For example, this script creates a database named `quiz.sqlite` in the same folder as the script:
+
+```
+from rysy_dl import here, selected_circuits_db
+from rysy_dl.circuit_filters import balanced_gate_mix, balanced_truth_table
+
+filters = [balanced_gate_mix, balanced_truth_table]
+source = "@builtin_gv1_g2-4.sqlite"
+
+with selected_circuits_db(here("quiz.sqlite")) as db:
+    db.add_selected(filters, source=source, num_inputs=3, num_gates_core=3, num_circuits=150)
+    db.add_selected(filters, source=source, num_inputs=3, num_gates_core=4, num_circuits=150)
+```
+
+Run the script once, then ship `quiz.sqlite` with the question. See [questions.md](docs/questions.md) for more details and options.
+
+When choosing a random circuit, use `db.get_random_circuit` instead of `db.get_random_circuit_until`.
+
+## Development
 
 * To set up a development environment:
   ```
@@ -121,7 +154,7 @@ See [generate_dbs](docs/generate_dbs.md) for more details and options.
 * To run the unit tests: `python -m pytest`
 
 
-## Releasing
+### Releasing
 
 1. Update `version` in `pyproject.toml`.
 2. Build the sdist and wheel: `python -m build`
@@ -129,94 +162,14 @@ See [generate_dbs](docs/generate_dbs.md) for more details and options.
 4. Upload to TestPyPI first: `python -m twine upload --repository testpypi dist/*`
 5. Upload to PyPI: `python -m twine upload dist/*`
 
-## PrairieLearn
-
-PrairieLearn Questions use `rysy_dl` from their `server.py`. PrairieLearn puts the course's `serverFilesCourse` directory on
-the Python path, so installing `rysy_dl` into `serverFilesCourse` makes the library available to all questions in the course.
-A question can also ship its own small database of circuits chosen for it; see [docs/questions.md](docs/questions.md).
-
-PrairieLearn's Python environment already includes `rysy_dl`'s runtime dependencies (`networkx`, `matplotlib`,
-`schemdraw`, and `Pillow`), so only `rysy_dl` itself must be installed (`--no-deps`). (`cairosvg` is used only by a
-debugging tool and isn't needed in PrairieLearn.)
-
-The precise installation method depends on whether the user is modifying `rysy_dl`, or simply using the published package.
-
-All of the options below require [Docker](https://www.docker.com/). They run commands inside the
-`prairielearn/prairielearn` image so that the result matches the environment questions run in.
-
-### Installing a release from PyPI
-
-For users who do not intend to modify `rysy_dl`, simply run
-
-```
-docker run --rm -v /path/to/course:/course prairielearn/prairielearn \
-  uv pip install --target /course/serverFilesCourse --no-deps rysy_dl==<version>
-```
-
-then commit `serverFilesCourse/rysy_dl` and `serverFilesCourse/rysy_dl-<version>.dist-info`.
-(`serverFilesCourse/bin/rysy_dl` and `serverFilesCourse/.lock` are not needed and can be deleted.)  `/path/to/course` is the absolute path name of the cloned git repo for the course in question.
-
-To update, first delete `serverFilesCourse/rysy_dl` and `serverFilesCourse/rysy_dl-*.dist-info`, then run the docker
-command again with the new version. (`uv` does not remove files that the new version no longer contains.)
-
-If you have a copy of this repository, `scripts/pl_course.sh` does all of this for you:
-
-```
-scripts/pl_course.sh install /path/to/course rysy_dl==<version>
-```
-
-### Installing from source (e.g., a fork)
-
-If you have cloned this repository and want to install from source into a course, 
-run this command from the repository's root:
-
-```
-scripts/pl_course.sh install /path/to/course .
-```
-
-This builds a package from the clone (exactly as it would be built for PyPI) and installs it the same way
-as a release, replacing any previous copy in the course. Note that it builds from the files in the
-clone, including uncommitted changes. The source may also be a git URL, e.g.,
-`git+https://github.com/<you>/rysy_dl.git@<tag>`.
-
-### Testing a development copy with a local PrairieLearn
-
-If you are developing `rysy_dl` and want to run it in "editable" mode together a local instance of PrairieLearn, run
-
-```
-scripts/pl_course.sh dev /path/to/course
-```
-
-This command launches the docker command to run PrairieLearn locally.  (See https://docs.prairielearn.com/installing/#running-instructions for details.)
-
-When launching the docker container, the `pl_course` script mounts `src/rysy_dl` over the course's `serverFilesCourse/rysy_dl`,
-hiding any "installed" copy and using your "live" copy instead. If the course doesn't have
-`serverFilesCourse/rysy_dl`, Docker creates an empty directory there as a mount point; don't commit it.
-If your changes don't show up, restart the container.
-
-Note: `pl_course.sh` does not handle advanced configurations such as multiple courses, external graders, or workspaces. To use
-those features in dev mode, add  `-v path_to_rysy_dl/src/rysy_dl:/course/serverFilesCourse/rysy_dl` to your launch script.
-
-Using source directly rather than a built package, won't catch packaging mistakes
-(e.g., a file missing from `[tool.setuptools.package-data]`). Before releasing, install into a test course
-with `scripts/pl_course.sh install` at least once.
-
-On Linux, files created by Docker in the course directory may be owned by `root`.
-
 ## Limitations
 
-The generation algorithm skips circuits where the output gate has both as an input and a sub-circuit that depends on X. 
+* **Size:** The `gv1` databases, including the default database, contain circuits with at most 4 inputs and 5 gates (not counting NOT gates). (The `circuit_templates` databases go up to 7 inputs and 7 gates, but contain only AND gates.) You can [write your own recipe](docs/generate_dbs.md#writing-your-own-recipe) for larger circuits, but the time and space required grow very quickly.
+* **Large 5-gate circuits:** The standard recipes for 5-gate circuits allow at most 13 edges (connections between inputs and gates). This keeps the build time reasonable, but leaves out some useful circuits, including about half of the four-term sum-of-products circuits.
+* **NOT gates:** The circuit generator places NOT gates only on inputs. Otherwise, inversion comes from NAND and NOR gates.
+* **Outputs:** Every generated circuit has exactly one output.
 
-The generation algorithm iterates over all n-node DAGs (including disconnected DAGs), then adds an additional node whose inputs are all the nodes with out-degree 0. This ensures that there is only one output.  However, it means that a source X is only an input to this last gate if it is not an input to any other gate. This algorithm will generate, for example, `AB + C`, but will not generate `AB + A + C`
-
-Addressing this limitation will add considerably to the runtime.
-
-  * Option 1: Iterate over all DAGs of size `n` instead of `n - 1`, then filter out any DAGs with more than
-    one sink. When enumerating circuits where the number of inputs plus the number of gates is 9, this approach would mean 3.2 billion DAGs instead of 20 million.
-  * Option 2: Iterate over all possible combinations of gates with out-degree >= 0 to be used as inputs to
-    the output gate. This approach would possibly generate isomorphic circuits that would then need to be detected and removed.
-
-We decided to avoid this expense because most of the circuits generated in this manner would not be particularly "interesting" for exercises. Any circuit where X and a subcircuit that depends on X are inputs to the final gate can be trivially simplified.  For example `X + G(X, ...) = X + G(0, ....)`.
+If you run `rysy_dl generate-circuits` directly, use `--output-connections any` to cover every circuit shape. By default, the generator skips circuits whose output gate reads a signal that also feeds another gate, such as `a ^ (ab)'`. (The recipes for the `gv1` databases already use this option.)
 
 ## License
 

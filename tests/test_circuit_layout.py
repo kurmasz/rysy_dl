@@ -1,5 +1,5 @@
 """
-Tests for circuit_layout: regression tests for specific bugs, and tests of source labeling and image URLs.
+Tests for circuit_layout: regression tests for specific bugs, and tests of source labeling and image output.
 
 Whether a drawing is correct in general is checked by layout_validity (see
 test_layout_validity.py); each regression test here pins down one bug that got past it,
@@ -168,6 +168,39 @@ def test_unknown_source_order_is_rejected():
     with pytest.raises(ValueError, match='Unknown source order'):
         assign_source_labels(netlist, source_order='top-to-bottom')
     assert labels(netlist) == {}
+
+
+# ── saving diagrams ──────────────────────────────────────────────────────────
+
+# svg_backend selects schemdraw's SVG backend, which can't write the other formats, so these tests also
+# check that save_circuit_diagram selects the backend it needs.
+
+@pytest.mark.parametrize('name, signature', [
+    ('circuit.png', b'\x89PNG'),
+    ('circuit.jpg', b'\xff\xd8\xff'),
+    ('circuit.jpeg', b'\xff\xd8\xff'),
+    ('circuit.svg', b'<?xml'),
+    ('circuit.pdf', b'%PDF'),
+    ('CIRCUIT.PNG', b'\x89PNG'),
+])
+def test_save_circuit_diagram_format_follows_extension(tmp_path, name, signature):
+    circuit_layout.save_circuit_diagram(three_source_netlist(), tmp_path / name)
+    assert (tmp_path / name).read_bytes().startswith(signature)
+
+
+def test_save_circuit_diagram_accepts_a_string_and_matches_layout_circuit_png(tmp_path):
+    netlist = three_source_netlist()
+    path = tmp_path / 'circuit.png'
+    path.write_bytes(b'an older file')
+    circuit_layout.save_circuit_diagram(netlist, str(path))
+    assert path.read_bytes() == circuit_layout.layout_circuit_png(netlist).getvalue()
+
+
+@pytest.mark.parametrize('name', ['circuit.xyz', 'circuit'])
+def test_save_circuit_diagram_rejects_unknown_formats(tmp_path, name):
+    with pytest.raises(ValueError, match='not supported'):
+        circuit_layout.save_circuit_diagram(three_source_netlist(), tmp_path / name)
+    assert list(tmp_path.iterdir()) == []
 
 
 # ── image URLs ───────────────────────────────────────────────────────────────

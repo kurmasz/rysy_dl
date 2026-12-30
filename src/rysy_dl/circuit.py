@@ -158,6 +158,9 @@ class Circuit:
     def layout_png(self):
         return circuit_layout.layout_circuit_png(self.netlist)
 
+    def save_diagram(self, path):
+        circuit_layout.save_circuit_diagram(self.netlist, path)
+
     def to_image_url(self):
         return circuit_layout.layout_circuit_image_url(self.netlist)
 

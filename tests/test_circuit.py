@@ -34,6 +34,19 @@ def test_assign_source_labels_delegates_to_circuit_layout(monkeypatch, source_or
     assign.assert_called_once_with(circuit.netlist, ['x', 'y', 'z'], source_order=source_order)
 
 
+# ── test Circuit.save_diagram ───────────────────────────────────────────────────────────────────────
+
+
+def test_save_diagram_delegates_to_circuit_layout(monkeypatch):
+    save = mock.Mock()
+    monkeypatch.setattr(circuit_module.circuit_layout, 'save_circuit_diagram', save)
+    circuit = Circuit(_raw_graph())
+
+    circuit.save_diagram('circuit.png')
+
+    save.assert_called_once_with(circuit.netlist, 'circuit.png')
+
+
 # ── test Circuit.to_image_url ───────────────────────────────────────────────────────────────────────
 
 
