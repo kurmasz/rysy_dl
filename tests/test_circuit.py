@@ -15,6 +15,37 @@ from rysy_dl import circuit as circuit_module
 from rysy_dl import circuit_filters
 from rysy_dl.circuit import Circuit
 
+# ── test Circuit.num_inputs and Circuit.assign_source_labels ────────────────────────────────────────
+
+
+def test_num_inputs_counts_only_sources():
+    # Neither the NOT nor the repeated A is another input.
+    assert Circuit.from_expression("A*B + A'*C + D").num_inputs == 4
+
+
+@pytest.mark.parametrize('source_order', [None, 'top_to_bottom', [2, 0, 1]])
+def test_assign_source_labels_delegates_to_circuit_layout(monkeypatch, source_order):
+    assign = mock.Mock()
+    monkeypatch.setattr(circuit_module.circuit_layout, 'assign_source_labels', assign)
+    circuit = Circuit(_raw_graph())
+
+    circuit.assign_source_labels(['x', 'y', 'z'], source_order=source_order)
+
+    assign.assert_called_once_with(circuit.netlist, ['x', 'y', 'z'], source_order=source_order)
+
+
+# ── test Circuit.to_image_url ───────────────────────────────────────────────────────────────────────
+
+
+def test_to_image_url_delegates_to_circuit_layout(monkeypatch):
+    image_url = mock.Mock(return_value='data:image/png;base64,abcd')
+    monkeypatch.setattr(circuit_module.circuit_layout, 'layout_circuit_image_url', image_url)
+    circuit = Circuit(_raw_graph())
+
+    assert circuit.to_image_url() == 'data:image/png;base64,abcd'
+    image_url.assert_called_once_with(circuit.netlist)
+
+
 # ── test Circuit.assign_gates_randomly ──────────────────────────────────────────────────────────────
 
 

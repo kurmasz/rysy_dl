@@ -117,8 +117,32 @@ def generate(data):
         # num_inputs=None: the database holds only this question's circuits, so turn off
         # get_random_circuit's default of 1-4 inputs.
         circuit = db.get_random_circuit(num_inputs=None)
+
+    # Label the inputs x, y, z, ... from the top of the diagram down. Node order then need not match
+    # label order, so tell the truth table the order of its columns.
+    input_names = ['x', 'y', 'z', 'w'][:circuit.num_inputs]
+    circuit.assign_source_labels(input_names, source_order='top_to_bottom')
+    table = circuit.generate_truth_table(variable_order=input_names)
     ...
 ```
 
 The `select-circuits` command ([cli.md](cli.md#select-circuits)) does the same selection from the
 shell. It is handy for trying out filters, e.g. to see how many circuits pass them.
+
+## Showing the circuit
+
+`to_image_url()` returns a drawing of the circuit as a `data:` URL: a string that contains the whole
+image. Save it in `generate()`, after labeling the inputs:
+
+```python
+    data['params']['circuit'] = circuit.to_image_url()
+```
+
+and use it as the `src` of an image in `question.html`:
+
+```html
+<img src="{{params.circuit}}" alt="Circuit diagram" class="img-fluid">
+```
+
+If the image must depend on the student's answer, or is large, use PrairieLearn's `file()` instead; see
+[dynamic_images.md](dynamic_images.md).

@@ -56,7 +56,7 @@ from . import circuit_layout
 from .circuit import Circuit
 from .circuit_analyzer import circuit_to_expression
 from .circuit_database import CircuitDatabase
-from .circuit_layout import assign_source_labels, build_layout, sources_top_to_bottom
+from .circuit_layout import assign_source_labels, build_layout
 from .layout_metrics import HIGHER_IS_BETTER, REPORTED, metrics_from_state
 from .layout_validity import (HARD_KINDS, canonical_geometry, check_geometry,
                               extract_geometry)
@@ -112,7 +112,7 @@ def corpus(db_paths=(None,), limit=DEFAULT_LIMIT, seed=DEFAULT_SEED,
                         except AssertionError:
                             continue    # no acceptable random gate assignment exists for this shape
                     # Label the way the exercise generator does: top to bottom.
-                    assign_source_labels(netlist, source_order=sources_top_to_bottom(netlist))
+                    assign_source_labels(netlist, source_order='top_to_bottom')
                     kind = 'stored' if not variant else f'random{variant}'
                     yield f'{name}:{circuit_id}:{kind}', netlist
 

@@ -13,7 +13,9 @@ This module is the entry point; the work is done by the phases in
 :copyright: 2026 Zachary Kurmas and Andrew Kurmas
 """
 
+import base64
 import io
+from collections import Counter
 
 import schemdraw
 
@@ -27,14 +29,30 @@ def assign_source_labels(graph, name_list=None, source_order=None):
     """Set each source node's 'label' attribute, in order, from `name_list`.
 
     :param graph: the netlist whose source nodes (in-degree 0) are labeled in place.
-    :param name_list: the labels to hand out; defaults to 'a' through 'h'.
-    :param source_order: the source nodes in the order they should receive labels
-                         (e.g. from `sources_top_to_bottom`). Defaults to sorted node ids.
+    :param name_list: the labels to hand out; defaults to 'a' through 'h'. Extra names are ignored.
+    :param source_order: the order in which the sources receive labels: None for sorted node ids,
+                         'top_to_bottom' for the order they appear in the netlist's layout, or a
+                         list containing each source node exactly once.
+    :raises ValueError: if `source_order` is any other string, or a list that leaves out a source,
+                        repeats one, or contains anything else. No labels are changed.
+
+    If the labels are not in node-id order, pass `variable_order` to circuit_analyzer's
+    generate_truth_table and evaluate_circuit to say which input is which column or bit.
     """
     if name_list is None:
         name_list = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+    sources = [node for node in graph.nodes() if graph.in_degree(node) == 0]
     if source_order is None:
-        source_order = sorted(node for node in graph.nodes() if graph.in_degree(node) == 0)
+        source_order = sorted(sources)
+    elif source_order == 'top_to_bottom':
+        source_order = sources_top_to_bottom(graph)
+    elif isinstance(source_order, str):
+        raise ValueError(f"Unknown source order: {source_order!r}")
+    else:
+        source_order = list(source_order)
+        if Counter(source_order) != Counter(sources):
+            raise ValueError(f"source_order must contain each source node exactly once: "
+                             f"got {source_order}, but the sources are {sources}")
     for i, node in enumerate(source_order):
         graph.nodes[node]['label'] = name_list[i]
 
@@ -121,3 +139,10 @@ def layout_circuit_png(netlist):
     schemdraw.use('matplotlib')
     circuit_diagram = layout_circuit(netlist)
     return io.BytesIO(circuit_diagram.get_imagedata(fmt='png'))
+
+
+def layout_circuit_image_url(netlist):
+    """Return a PNG drawing of `netlist` as a `data:` URL: a string that contains the whole image and
+    can be used directly as the `src` of an HTML <img>."""
+    png = layout_circuit_png(netlist).getvalue()
+    return 'data:image/png;base64,' + base64.b64encode(png).decode('ascii')

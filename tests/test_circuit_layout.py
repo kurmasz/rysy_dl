@@ -1,16 +1,19 @@
 """
-Tests for circuit_layout: regression tests for specific bugs.
+Tests for circuit_layout: regression tests for specific bugs, and tests of source labeling and image URLs.
 
 Whether a drawing is correct in general is checked by layout_validity (see
-test_layout_validity.py); each test here pins down one bug that got past it,
+test_layout_validity.py); each regression test here pins down one bug that got past it,
 usually because the corpus happened never to contain the triggering input.
 """
+
+import base64
 
 import networkx as nx
 import pytest
 import schemdraw
 
-from rysy_dl.circuit_layout import build_layout, compute_layout
+from rysy_dl import circuit_layout
+from rysy_dl.circuit_layout import assign_source_labels, build_layout, compute_layout
 from rysy_dl.layout import ordering, placement, refinement, routing
 from rysy_dl.layout_validity import check_layout
 
@@ -88,6 +91,97 @@ def test_a_wire_running_straight_into_a_pin_past_a_branch_gets_a_dot():
     netlist = netlist_from({0: 'src', 1: 'src', 2: 'src', 3: 'AND', 4: 'AND', 5: 'OR'},
                            [(0, 3), (1, 3), (1, 4), (2, 4), (3, 5), (4, 5)])
     assert_valid(netlist)
+
+
+# ── source labels ────────────────────────────────────────────────────────────
+
+def three_source_netlist():
+    return netlist_from({0: 'src', 1: 'src', 2: 'src', 3: 'AND', 4: 'OR'},
+                        [(0, 3), (1, 3), (2, 4), (3, 4)])
+
+
+def labels(netlist):
+    return {node: label for node, label in netlist.nodes(data='label') if label is not None}
+
+
+def test_source_labels_default_to_node_order():
+    netlist = three_source_netlist()
+    assign_source_labels(netlist)
+    assert labels(netlist) == {0: 'a', 1: 'b', 2: 'c'}
+
+
+def test_extra_source_label_names_are_ignored():
+    netlist = three_source_netlist()
+    assign_source_labels(netlist, ('x', 'y', 'z', 'w', 'v'))
+    assert labels(netlist) == {0: 'x', 1: 'y', 2: 'z'}
+
+
+def test_source_labels_follow_a_list_of_sources():
+    netlist = three_source_netlist()
+    assign_source_labels(netlist, ['x', 'y', 'z'], source_order=[1, 2, 0])
+    assert labels(netlist) == {1: 'x', 2: 'y', 0: 'z'}
+
+
+def test_source_labels_top_to_bottom_use_layout_order(monkeypatch):
+    # A fixed layout order that differs from node order, so the two can't be confused.
+    monkeypatch.setattr(circuit_layout, 'sources_top_to_bottom', lambda netlist: [2, 0, 1])
+    netlist = three_source_netlist()
+    assign_source_labels(netlist, ['x', 'y', 'z'], source_order='top_to_bottom')
+    assert labels(netlist) == {2: 'x', 0: 'y', 1: 'z'}
+
+
+def test_source_labels_top_to_bottom_match_the_real_layout():
+    netlist = three_source_netlist()
+    assign_source_labels(netlist, ['x', 'y', 'z'], source_order='top_to_bottom')
+    state = compute_layout(netlist)
+    top_down = sorted(state.sources, key=lambda node: -state.y[node])
+    assert [netlist.nodes[node]['label'] for node in top_down] == ['x', 'y', 'z']
+
+
+@pytest.mark.parametrize('source_order', [
+    pytest.param([2, 0], id='missing source'),
+    pytest.param([], id='empty'),
+    pytest.param([2, 0, 1, 0], id='extra copy of a source'),
+    pytest.param([2, 0, 0], id='repeat in place of a source'),
+    pytest.param([2, 0, 1, 3], id='gate added'),
+    pytest.param([2, 0, 3], id='gate in place of a source'),
+    pytest.param([2, 0, 99], id='unknown node'),
+])
+def test_source_order_must_contain_each_source_exactly_once(source_order):
+    netlist = three_source_netlist()
+    assign_source_labels(netlist)
+    with pytest.raises(ValueError, match='each source node exactly once'):
+        assign_source_labels(netlist, ['w', 'x', 'y', 'z'], source_order=source_order)
+    assert labels(netlist) == {0: 'a', 1: 'b', 2: 'c'}   # unchanged
+
+
+def test_source_order_that_is_not_iterable_is_rejected():
+    netlist = three_source_netlist()
+    with pytest.raises(TypeError):
+        assign_source_labels(netlist, source_order=5)
+    assert labels(netlist) == {}
+
+
+def test_unknown_source_order_is_rejected():
+    # Without the check, a misspelled name would be taken for a list of one-letter nodes.
+    netlist = three_source_netlist()
+    with pytest.raises(ValueError, match='Unknown source order'):
+        assign_source_labels(netlist, source_order='top-to-bottom')
+    assert labels(netlist) == {}
+
+
+# ── image URLs ───────────────────────────────────────────────────────────────
+
+def test_image_url_holds_the_same_png_as_layout_circuit_png():
+    netlist = three_source_netlist()
+    assign_source_labels(netlist)
+
+    prefix, data = circuit_layout.layout_circuit_image_url(netlist).split(',')
+
+    assert prefix == 'data:image/png;base64'
+    png = base64.b64decode(data, validate=True)
+    assert png.startswith(b'\x89PNG')
+    assert png == circuit_layout.layout_circuit_png(netlist).getvalue()
 
 
 # ── the phases, individually ─────────────────────────────────────────────────

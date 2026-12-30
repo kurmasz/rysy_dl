@@ -227,7 +227,7 @@ def show_netlist(netlist, title_prefix=None, fig=default_fig):
     :param fig: a matplotlib figure to use for the display.
     :returns: True if the user wants to quit, False if they want to advance to the next circuit.
     """
-    circuit_layout.assign_source_labels(netlist, source_order=circuit_layout.sources_top_to_bottom(netlist))
+    circuit_layout.assign_source_labels(netlist, source_order='top_to_bottom')
 
     while True:
         # Recomputed each time through: reassigning the gates changes the expression.

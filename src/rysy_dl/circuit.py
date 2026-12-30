@@ -4,10 +4,10 @@ circuit.py
 Circuit: a thin, dot-friendly wrapper around the networkx DiGraph produced by
 circuit_generator/circuit_database/boolean_expression_to_netlist. Every method
 just delegates to the existing free functions in circuit_layout,
-circuit_generator, circuit_analyzer, and circuit_serialization -- those stay
-independent of this class so they can keep operating directly on a plain
-graph wherever that's more convenient (e.g. circuit_generator's DAG
-enumeration pipeline).
+circuit_generator, circuit_analyzer, circuit_serialization, and
+graph_analyzers -- those stay independent of this class so they can keep
+operating directly on a plain graph wherever that's more convenient (e.g.
+circuit_generator's DAG enumeration pipeline).
 
 :copyright: 2026 Zachary Kurmas and Andrew Kurmas
 """
@@ -19,6 +19,7 @@ from . import circuit_filters
 from . import circuit_generator
 from . import circuit_layout
 from . import circuit_serialization
+from . import graph_analyzers
 
 
 class Circuit:
@@ -50,9 +51,13 @@ class Circuit:
     def to_json_safe(self):
         return circuit_serialization.circuit_to_serializable(self.netlist)
 
-    def assign_source_labels(self, name_list=None):
-        circuit_layout.assign_source_labels(self.netlist, name_list)
-        
+    @property
+    def num_inputs(self):
+        return graph_analyzers.num_sources(self.netlist)
+
+    def assign_source_labels(self, name_list=None, source_order=None):
+        circuit_layout.assign_source_labels(self.netlist, name_list, source_order=source_order)
+
     def assign_gates_randomly(self, filters=(circuit_filters.no_collapsable_children,)):
         """Randomly assign gates. Because a random assignment can result in an invalid circuit,
            re-try until a valid circuit is generated. Give up and raise an exception if unsuccessful
@@ -152,6 +157,9 @@ class Circuit:
 
     def layout_png(self):
         return circuit_layout.layout_circuit_png(self.netlist)
+
+    def to_image_url(self):
+        return circuit_layout.layout_circuit_image_url(self.netlist)
 
     def to_expression(self, format='latex', implicit_and=True, sort_literals=False):
         return circuit_analyzer.circuit_to_expression(self.netlist, format, implicit_and,
